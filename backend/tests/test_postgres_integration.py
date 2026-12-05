@@ -1,4 +1,5 @@
 """Set APPROVE_TEST_DATABASE_URL to a disposable PostgreSQL database to run."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import io
 import os
@@ -15,6 +16,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 from app.core import hash_password
+from app.db import AttendanceSession, AuditLog, Section, SessionParticipant, TeachingAssignment
 from app.db import Enrollment, Role, RosterImport, RosterRow, Student, User, UserRole, get_db
 from app.main import app
 
@@ -199,3 +201,92 @@ def test_confirmed_import_remains_readable_and_cannot_be_reconfirmed(client, dat
     assert client.post(path + "/confirm").status_code == 404
     with database() as db:
         assert db.query(Student).count() == db.query(Enrollment).count() == len(ROWS)
+
+
+@pytest.fixture
+def teaching(client, database, preview):
+    import_id, section_id = preview
+    credentials = client.post(f"admin/roster-imports/{import_id}/confirm").json()["credentials"]
+    with database() as db:
+        section = db.get(Section, section_id)
+        branch_id, semester_id = section.branch_id, section.semester_id
+    subject = post(client, "subjects", {"branch_id": branch_id, "name": "Test subject", "code": "TEST"})
+    room = post(client, "rooms", {"name": "Test room"})
+    faculty = post(client, "admin/faculty", {"username": "teacher", "employee_code": "T1", "full_name": "Teacher"})
+    assignment = {"faculty_user_id": faculty["user_id"], "section_id": section_id, "subject_id": subject["id"]}
+    assignment_id = post(client, "admin/teaching-assignments", assignment)["id"]
+    return {"assignment": assignment, "branch_id": branch_id, "semester_id": semester_id,
+            "start": {"assignment_id": assignment_id, "room_id": room["id"], "topic": "Test topic"},
+            "teacher": login(client, "teacher", faculty["temporary_password"]),
+            "student": login(client, credentials[0]["username"], credentials[0]["temporary_password"])}
+
+
+def test_session_snapshot_and_concurrent_close(client, database, teaching):
+    assignment = teaching["assignment"]
+    sibling = post(client, "sections", {"branch_id": teaching["branch_id"], "semester_id": teaching["semester_id"],
+                                        "name": "Other section"})
+    with database() as db:
+        first, second = db.query(Enrollment).order_by(Enrollment.student_id).all()
+        included, excluded = first.student_id, second.student_id
+        second.is_active = False
+        db.add(Enrollment(student_id=excluded, section_id=sibling["id"]))
+        db.commit()
+
+    client.headers.update(teaching["teacher"])
+    start = teaching["start"]
+    assert client.get("faculty/teaching-assignments").json() == [
+        {"id": start["assignment_id"], "subject_id": assignment["subject_id"], "section_id": assignment["section_id"]}]
+    opened = post(client, "faculty/sessions", start)
+    path = f"faculty/sessions/{opened['id']}"
+    with database() as db:
+        for enrollment in db.query(Enrollment).filter_by(section_id=assignment["section_id"]):
+            enrollment.is_active = not enrollment.is_active
+        db.commit()
+    detail = client.get(path).json()
+    assert detail == {**start, **opened, "closed_at": None, "student_ids": [included],
+                      "section_id": assignment["section_id"], "subject_id": assignment["subject_id"],
+                      "semester_id": teaching["semester_id"], "branch_id": teaching["branch_id"]}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(lambda _: client.post(path + "/close"), range(2)))
+    assert all(response.status_code == 200 for response in replies)
+    closed = replies[0].json()
+    assert closed == replies[1].json() == client.post(path + "/close").json()
+    assert datetime.fromisoformat(closed["closed_at"]) >= datetime.fromisoformat(opened["started_at"])
+    assert client.get(path).json() == {**detail, "closed_at": closed["closed_at"]}
+    with database() as db:
+        events = db.query(AuditLog.action).filter_by(entity_type="attendance_session", entity_id=str(opened["id"]))
+        assert sorted(action for action, in events) == ["session.close", "session.start"]
+
+
+def test_session_role_and_assignment_scope(client, database, teaching):
+    other = post(client, "admin/faculty", {"username": "other", "employee_code": "T2", "full_name": "Other"})
+    other_token = login(client, "other", other["temporary_password"])
+    client.headers.update(teaching["teacher"])
+    start = teaching["start"]
+    path = f"faculty/sessions/{post(client, 'faculty/sessions', start)['id']}"
+    assert client.post("admin/teaching-assignments", json=teaching["assignment"]).status_code == 403
+    for token, expected in [(other_token, 404), (teaching["student"], 403)]:
+        client.headers.update(token)
+        assert client.post("faculty/sessions", json=start).status_code == expected
+        assert client.get(path).status_code == expected
+        assert client.post(path + "/close").status_code == expected
+    client.headers.pop("Authorization")
+    assert client.get(path).status_code == 401
+    with database() as db:
+        assert db.query(AttendanceSession).one().closed_at is None
+
+
+def test_invalid_assignments_and_session_inputs(client, database, teaching):
+    assignment = teaching["assignment"]
+    dep = post(client, "departments", {"name": "Other department"})
+    branch = post(client, "branches", {"department_id": dep["id"], "name": "Other", "code": "O"})
+    subject = post(client, "subjects", {"branch_id": branch["id"], "name": "Other subject", "code": "O"})
+    for change, expected in [({}, 409), ({"subject_id": subject["id"]}, 422), ({"faculty_user_id": -1}, 404),
+                             ({"section_id": -1}, 404), ({"subject_id": -1}, 404)]:
+        assert client.post("admin/teaching-assignments", json=assignment | change).status_code == expected
+    client.headers.update(teaching["teacher"])
+    for change, expected in [({"room_id": -1}, 404), ({"topic": "   "}, 422), ({"faculty_user_id": 1}, 422)]:
+        assert client.post("faculty/sessions", json=teaching["start"] | change).status_code == expected
+    with database() as db:
+        assert db.query(TeachingAssignment).count() == 1
+        assert db.query(AttendanceSession).count() == db.query(SessionParticipant).count() == 0

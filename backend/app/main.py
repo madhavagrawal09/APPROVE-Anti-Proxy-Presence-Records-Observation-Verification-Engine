@@ -5,6 +5,10 @@ from fastapi import FastAPI,Depends,HTTPException,UploadFile,File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer,HTTPAuthorizationCredentials
 from pydantic import BaseModel,Field
+from pydantic import ConfigDict, StringConstraints
+from typing import Annotated
+from sqlalchemy import insert, literal, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.core import settings,hash_password,verify_password,new_refresh_token,hash_token,access_token,decode_access
 from app.db import *
@@ -169,3 +173,103 @@ def confirm_roster(import_id:int,db:Session=Depends(get_db),actor:User=Depends(a
         batch.status="confirmed"; db.add(AuditLog(actor_user_id=actor.id,action="roster.confirm",entity_type="roster_import",entity_id=str(import_id),details=f"created_students={len(credentials)}")); db.commit()
     except Exception: db.rollback(); raise
     return {"import_id":import_id,"created_students":len(credentials),"credentials":credentials}
+
+
+class AssignmentInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    faculty_user_id: int
+    section_id: int
+    subject_id: int
+
+
+class SessionStart(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    assignment_id: int
+    room_id: int
+    topic: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+
+
+def faculty_profile(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    profile = db.query(Faculty).filter_by(user_id=user.id).first()
+    if not profile or "faculty" not in roles(db, user.id):
+        raise HTTPException(403, "Faculty role required")
+    return profile
+
+
+@app.post(cfg.api_v1_prefix + "/admin/teaching-assignments")
+def assign_teaching(data: AssignmentInput, actor: User = Depends(admin), db: Session = Depends(get_db)):
+    profile = db.query(Faculty).filter_by(user_id=data.faculty_user_id).first()
+    section = db.get(Section, data.section_id)
+    subject = db.get(Subject, data.subject_id)
+    if not profile or not section or not subject:
+        raise HTTPException(404, "Faculty, section or subject not found")
+    if section.branch_id != subject.branch_id:
+        raise HTTPException(422, "Subject and section must belong to the same branch")
+    assignment = TeachingAssignment(faculty_id=profile.id, section_id=section.id, subject_id=subject.id)
+    db.add(assignment)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Teaching assignment conflicts with existing data")
+    return {"id": assignment.id}
+
+
+@app.get(cfg.api_v1_prefix + "/faculty/teaching-assignments")
+def my_assignments(profile: Faculty = Depends(faculty_profile), db: Session = Depends(get_db)):
+    assignments = db.query(TeachingAssignment).filter_by(faculty_id=profile.id).order_by(TeachingAssignment.id)
+    return [{"id": row.id, "section_id": row.section_id, "subject_id": row.subject_id} for row in assignments]
+
+
+@app.post(cfg.api_v1_prefix + "/faculty/sessions")
+def start_session(data: SessionStart, profile: Faculty = Depends(faculty_profile), db: Session = Depends(get_db)):
+    assignment = db.query(TeachingAssignment).filter_by(id=data.assignment_id, faculty_id=profile.id).first()
+    if not assignment:
+        raise HTTPException(404, "Teaching assignment not found")
+    if not db.get(Room, data.room_id):
+        raise HTTPException(404, "Room not found")
+    session = AttendanceSession(assignment_id=assignment.id, room_id=data.room_id, topic=data.topic)
+    db.add(session)
+    db.flush()
+    eligible = (select(literal(session.id), Enrollment.student_id)
+                .join(Student, Student.id == Enrollment.student_id).join(User, User.id == Student.user_id)
+                .where(Enrollment.section_id == assignment.section_id, Enrollment.is_active, User.is_active))
+    db.execute(insert(SessionParticipant).from_select(["session_id", "student_id"], eligible))
+    db.add(AuditLog(actor_user_id=profile.user_id, action="session.start", entity_type="attendance_session",
+                    entity_id=str(session.id)))
+    db.commit()
+    return {"id": session.id, "started_at": session.started_at}
+
+
+def owned_session(session_id: int, profile: Faculty = Depends(faculty_profile), db: Session = Depends(get_db)):
+    session = (db.query(AttendanceSession).join(TeachingAssignment)
+               .filter(AttendanceSession.id == session_id, TeachingAssignment.faculty_id == profile.id).first())
+    if not session:
+        raise HTTPException(404, "Session not found")
+    return session
+
+
+@app.get(cfg.api_v1_prefix + "/faculty/sessions/{session_id}")
+def inspect_session(session: AttendanceSession = Depends(owned_session), db: Session = Depends(get_db)):
+    assignment = db.get(TeachingAssignment, session.assignment_id)
+    section = db.get(Section, assignment.section_id)
+    students = db.scalars(select(SessionParticipant.student_id).where(
+        SessionParticipant.session_id == session.id).order_by(SessionParticipant.student_id)).all()
+    return {"id": session.id, "assignment_id": assignment.id, "section_id": section.id,
+            "branch_id": section.branch_id, "semester_id": section.semester_id, "subject_id": assignment.subject_id,
+            "room_id": session.room_id, "topic": session.topic, "started_at": session.started_at,
+            "closed_at": session.closed_at, "student_ids": students}
+
+
+@app.post(cfg.api_v1_prefix + "/faculty/sessions/{session_id}/close")
+def close_session(session: AttendanceSession = Depends(owned_session), profile: Faculty = Depends(faculty_profile),
+                  db: Session = Depends(get_db)):
+    changed = db.execute(update(AttendanceSession).where(
+        AttendanceSession.id == session.id, AttendanceSession.closed_at.is_(None)
+    ).values(closed_at=now()))
+    if changed.rowcount:
+        db.add(AuditLog(actor_user_id=profile.user_id, action="session.close", entity_type="attendance_session",
+                        entity_id=str(session.id)))
+    db.commit()
+    db.refresh(session)
+    return {"id": session.id, "closed_at": session.closed_at}

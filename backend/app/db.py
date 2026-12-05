@@ -124,3 +124,28 @@ class AuditLog(Base):
     entity_id:Mapped[str|None]=mapped_column(String(80))
     details:Mapped[str|None]=mapped_column(Text)
     created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+
+
+class TeachingAssignment(Base):
+    __tablename__ = "teaching_assignments"
+    __table_args__ = (UniqueConstraint("faculty_id", "section_id", "subject_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    faculty_id: Mapped[int] = mapped_column(ForeignKey("faculty.id"))
+    section_id: Mapped[int] = mapped_column(ForeignKey("sections.id"))
+    subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id"))
+
+
+class AttendanceSession(Base):
+    __tablename__ = "attendance_sessions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    assignment_id: Mapped[int] = mapped_column(ForeignKey("teaching_assignments.id"))
+    room_id: Mapped[int] = mapped_column(ForeignKey("rooms.id"))
+    topic: Mapped[str] = mapped_column(String(200))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class SessionParticipant(Base):
+    __tablename__ = "session_participants"
+    session_id: Mapped[int] = mapped_column(ForeignKey("attendance_sessions.id"), primary_key=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), primary_key=True)
