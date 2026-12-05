@@ -14,6 +14,11 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_minutes: int = 15
     roster_preview_ttl_hours: PositiveInt = 24
+    login_peer_limit: PositiveInt = 120
+    login_identity_peer_limit: PositiveInt = 8
+    login_window_seconds: PositiveInt = 60
+    roster_preview_limit: PositiveInt = 10
+    roster_preview_window_seconds: PositiveInt = 60
     refresh_token_days: int = 7
     bootstrap_admin_email: str | None = None
     bootstrap_admin_password: str | None = None

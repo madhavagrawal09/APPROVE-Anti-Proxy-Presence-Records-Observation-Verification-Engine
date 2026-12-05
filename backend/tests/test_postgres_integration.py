@@ -290,3 +290,88 @@ def test_invalid_assignments_and_session_inputs(client, database, teaching):
     with database() as db:
         assert db.query(TeachingAssignment).count() == 1
         assert db.query(AttendanceSession).count() == db.query(SessionParticipant).count() == 0
+
+
+@pytest.fixture
+def quota_clock(monkeypatch):
+    from app import rate_limits
+    from app.main import cfg
+
+    clock = [601.25]
+    monkeypatch.setattr(rate_limits, "time", lambda: clock[0])
+    monkeypatch.setattr(cfg, "login_window_seconds", 60)
+    monkeypatch.setattr(cfg, "roster_preview_window_seconds", 60)
+    return clock
+
+
+def test_login_quota_identity_isolation_and_recovery(client, monkeypatch, quota_clock):
+    from app.main import cfg
+
+    monkeypatch.setattr(cfg, "login_identity_peer_limit", 2)
+    for name in (ADMIN, "unknown@example.invalid"):
+        credentials = {"username": name, "password": "wrong-test-password"}
+        for _ in range(2):
+            assert client.post("auth/login", json=credentials).status_code == 401
+        denied = client.post("auth/login", json=credentials)
+        assert denied.status_code == 429
+        assert denied.json() == {"detail": "Too many requests"}
+        assert denied.headers["Retry-After"] == "59"
+    quota_clock[0] = 659.5
+    denied = client.post("auth/login", json={"username": ADMIN, "password": PASSWORD})
+    assert denied.status_code == 429
+    assert denied.headers["Retry-After"] == "1"
+    quota_clock[0] = 660
+    assert login(client, ADMIN, PASSWORD)
+
+
+def test_login_peer_quota_shared_across_usernames(client, monkeypatch, quota_clock):
+    from app.main import cfg
+
+    monkeypatch.setattr(cfg, "login_peer_limit", 3)
+    def attempt(index):
+        return client.post("auth/login", json={"username": f"fixture-{index}", "password": PASSWORD},
+                           headers={"X-Forwarded-For": f"192.0.2.{index}"})
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        replies = list(pool.map(attempt, range(5)))
+    assert sorted(response.status_code for response in replies) == [401, 401, 401, 429, 429]
+    with TestClient(app, base_url="http://testserver/api/v1/", client=("192.0.2.50", 1234)) as other_peer:
+        assert login(other_peer, ADMIN, PASSWORD)
+
+
+def test_preview_quota_per_admin_before_workbook_processing(client, other_admin, quota_clock, monkeypatch, database):
+    from app import main
+
+    monkeypatch.setattr(main.cfg, "roster_preview_limit", 1)
+    client.headers.update(login(client, ADMIN, PASSWORD))
+    dep = post(client, "departments", {"name": "Test department"})
+    branch = post(client, "branches", {"department_id": dep["id"], "name": "Test", "code": "Q"})
+    year = post(client, "academic-years", {"label": "Test year"})
+    semester = post(client, "semesters", {"academic_year_id": year["id"], "number": 1})
+    section = post(client, "sections", {"branch_id": branch["id"], "semester_id": semester["id"], "name": "Q"})
+    workbook = Workbook()
+    workbook.active.append(["enrollment_number", "full_name"])
+    workbook.active.append(ROWS[0])
+    content = io.BytesIO()
+    workbook.save(content)
+    def upload():
+        return client.post("admin/roster-imports/preview", params={"section_id": section["id"]},
+                           files={"file": ("quota.xlsx", content.getvalue())})
+
+    client.headers.pop("Authorization")
+    assert upload().status_code == 401
+    client.headers.update(login(client, ADMIN, PASSWORD))
+    assert upload().status_code == 200
+    with monkeypatch.context() as patch:
+        def unexpected_parse(*args):
+            pytest.fail("Limited workbook reached the parser")
+        patch.setattr(main, "parse_roster", unexpected_parse)
+        limited = upload()
+        assert limited.status_code == 429
+        assert limited.headers["Retry-After"] == "59"
+    client.headers.update(login(client, other_admin, PASSWORD))
+    assert upload().status_code == 200
+    quota_clock[0] = 660
+    client.headers.update(login(client, ADMIN, PASSWORD))
+    assert upload().status_code == 200
+    with database() as db:
+        assert db.query(RosterImport).count() == 3

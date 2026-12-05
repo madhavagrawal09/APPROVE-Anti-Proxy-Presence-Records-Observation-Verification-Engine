@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import create_engine, ForeignKey, String, Integer, Boolean, DateTime, JSON, Text, UniqueConstraint
+from sqlalchemy import BigInteger, create_engine, ForeignKey, String, Integer, Boolean, DateTime, JSON, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from app.core import settings
 
@@ -149,3 +149,11 @@ class SessionParticipant(Base):
     __tablename__ = "session_participants"
     session_id: Mapped[int] = mapped_column(ForeignKey("attendance_sessions.id"), primary_key=True)
     student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), primary_key=True)
+
+
+class RateLimitBucket(Base):
+    __tablename__ = "rate_limit_buckets"
+    scope: Mapped[str] = mapped_column(String(24), primary_key=True)
+    slot: Mapped[int] = mapped_column(primary_key=True)
+    window_end: Mapped[int] = mapped_column(BigInteger)
+    attempts: Mapped[int] = mapped_column()

@@ -1,7 +1,7 @@
 from datetime import datetime,timedelta,timezone
 import secrets
 import jwt
-from fastapi import FastAPI,Depends,HTTPException,UploadFile,File
+from fastapi import FastAPI,Request,Depends,HTTPException,UploadFile,File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer,HTTPAuthorizationCredentials
 from pydantic import BaseModel,Field
@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.core import settings,hash_password,verify_password,new_refresh_token,hash_token,access_token,decode_access
 from app.db import *
+from app.rate_limits import consume
 from app.roster import parse_roster,validate_roster
 
 cfg=settings(); app=FastAPI(title=cfg.app_name,version="0.1.0")
@@ -43,7 +44,12 @@ class PasswordChange(BaseModel):
 @app.get("/health")
 def health(): return {"status":"ok","service":"approve-api"}
 @app.post(cfg.api_v1_prefix+"/auth/login")
-def login(data:Login,db:Session=Depends(get_db)):
+def login(data:Login,request:Request,db:Session=Depends(get_db)):
+    peer = request.client.host if request.client else "unknown"
+    consume(db, cfg.login_window_seconds, [
+        ("login_peer", peer, cfg.login_peer_limit),
+        ("login_identity_peer", peer + "\0" + data.username, cfg.login_identity_peer_limit),
+    ])
     user=db.query(User).filter_by(username=data.username).first()
     if not user or not user.is_active or not verify_password(data.password,user.password_hash): raise HTTPException(401,"Invalid username or password")
     return tokens(db,user)
@@ -125,6 +131,7 @@ def faculty(data:dict,db:Session=Depends(get_db),actor:User=Depends(admin)):
     db.commit(); return {"user_id":user.id,"username":username,"temporary_password":temp,"must_change_password":True}
 @app.post(cfg.api_v1_prefix+"/admin/roster-imports/preview")
 async def roster_preview(section_id:int,file:UploadFile=File(...),db:Session=Depends(get_db),actor:User=Depends(admin)):
+    consume(db, cfg.roster_preview_window_seconds, [("roster_preview", str(actor.id), cfg.roster_preview_limit)])
     if not db.get(Section,section_id): raise HTTPException(404,"Section not found")
     if not file.filename or not file.filename.lower().endswith((".xlsx",".xlsm")): raise HTTPException(415,"Upload an .xlsx or .xlsm workbook")
     content=await file.read(5_000_001)
