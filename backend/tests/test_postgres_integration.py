@@ -1,4 +1,5 @@
 """Set APPROVE_TEST_DATABASE_URL to a disposable PostgreSQL database to run."""
+from datetime import datetime, timedelta, timezone
 import io
 import os
 from pathlib import Path
@@ -13,7 +14,8 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
-from app.db import Enrollment, Role, Student, User, UserRole, get_db
+from app.core import hash_password
+from app.db import Enrollment, Role, RosterImport, RosterRow, Student, User, UserRole, get_db
 from app.main import app
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -134,3 +136,66 @@ def test_confirm_creates_students_and_enrollments(client, database, preview):
                    .join(Enrollment, Enrollment.student_id == Student.id)
                    .order_by(Student.enrollment_number).all())
         assert records == [(number, name, number, "student", section) for number, name in ROWS]
+
+
+@pytest.fixture
+def other_admin(database):
+    username = "second-admin@example.invalid"
+    with database() as db:
+        user = User(username=username, password_hash=hash_password(PASSWORD))
+        db.add(user)
+        db.flush()
+        role = db.query(Role).filter_by(name="admin").one()
+        db.add(UserRole(user_id=user.id, role_id=role.id))
+        db.commit()
+    return username
+
+
+@pytest.mark.parametrize("reason", ["other_admin", "expired", "invalid"])
+def test_rejected_confirmation_preserves_preview(client, database, preview, other_admin, reason, monkeypatch):
+    batch_id, _ = preview
+    path = f"admin/roster-imports/{batch_id}"
+    if reason == "other_admin":
+        client.headers.update(login(client, other_admin, PASSWORD))
+        assert client.get("auth/me").json()["roles"] == ["admin"]
+    elif reason == "expired":
+        from app.main import cfg
+        monkeypatch.setattr(cfg, "roster_preview_ttl_hours", 1)
+        with database() as db:
+            db.get(RosterImport, batch_id).created_at = datetime.now(timezone.utc) - timedelta(hours=2)
+            db.commit()
+    else:
+        with database() as db:
+            row = db.query(RosterRow).filter_by(import_id=batch_id).order_by(RosterRow.id.desc()).first()
+            row.errors = ["Invalid fixture row"]
+            db.commit()
+
+    if reason == "invalid":
+        assert client.post(path + "/confirm").status_code == 409
+    else:
+        for method, suffix in [(client.get, ""), (client.post, "/confirm")]:
+            denied = method(path + suffix)
+            missing = method("admin/roster-imports/0" + suffix)
+            assert denied.status_code == missing.status_code == 404
+            assert denied.json() == missing.json()
+
+    with database() as db:
+        assert db.get(RosterImport, batch_id).status == "preview"
+        assert db.query(User).count() == 2
+        assert db.query(Student).count() == db.query(Enrollment).count() == 0
+
+
+def test_confirmed_import_remains_readable_and_cannot_be_reconfirmed(client, database, preview, other_admin):
+    batch_id, _ = preview
+    path = f"admin/roster-imports/{batch_id}"
+    assert client.post(path + "/confirm").status_code == 200
+    with database() as db:
+        db.get(RosterImport, batch_id).created_at = datetime.now(timezone.utc) - timedelta(days=7)
+        db.commit()
+    client.headers.update(login(client, other_admin, PASSWORD))
+    detail = client.get(path)
+    assert detail.status_code == 200
+    assert detail.json()["status"] == "confirmed"
+    assert client.post(path + "/confirm").status_code == 404
+    with database() as db:
+        assert db.query(Student).count() == db.query(Enrollment).count() == len(ROWS)

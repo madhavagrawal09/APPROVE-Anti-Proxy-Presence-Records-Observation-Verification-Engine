@@ -135,16 +135,25 @@ async def roster_preview(section_id:int,file:UploadFile=File(...),db:Session=Dep
     db.add(AuditLog(actor_user_id=actor.id,action="roster.preview",entity_type="roster_import",entity_id=str(batch.id),details=f"rows={len(checked)}"))
     db.commit(); valid=sum(not x["errors"] for x in checked)
     return {"import_id":batch.id,"total_rows":len(checked),"valid_rows":valid,"invalid_rows":len(checked)-valid,"errors":errors}
+def preview_available(batch:RosterImport, actor:User) -> bool:
+    created_at = batch.created_at
+    if created_at.tzinfo is None:  # SQLite returns the stored UTC timestamp without its offset.
+        created_at = created_at.replace(tzinfo=timezone.utc)
+    age = datetime.now(timezone.utc) - created_at
+    return batch.created_by == actor.id and age.total_seconds() < cfg.roster_preview_ttl_hours * 3600
+
 @app.get(cfg.api_v1_prefix+"/admin/roster-imports/{import_id}")
 def roster_detail(import_id:int,db:Session=Depends(get_db),actor:User=Depends(admin)):
     batch=db.get(RosterImport,import_id)
-    if not batch: raise HTTPException(404,"Import not found")
+    if not batch or (batch.status=="preview" and not preview_available(batch,actor)):
+        raise HTTPException(404,"Import not found")
     rows=db.query(RosterRow).filter_by(import_id=import_id).order_by(RosterRow.row_number).all()
     return {"import_id":batch.id,"status":batch.status,"rows":[{"row":r.row_number,"enrollment_number":r.enrollment_number,"full_name":r.full_name,"email":r.email,"errors":r.errors} for r in rows]}
 @app.post(cfg.api_v1_prefix+"/admin/roster-imports/{import_id}/confirm")
 def confirm_roster(import_id:int,db:Session=Depends(get_db),actor:User=Depends(admin)):
     batch=db.query(RosterImport).filter_by(id=import_id).with_for_update().first()
-    if not batch or batch.status!="preview": raise HTTPException(404,"Pending preview import not found")
+    if not batch or batch.status!="preview" or not preview_available(batch,actor):
+        raise HTTPException(404,"Pending preview import not found")
     rows=db.query(RosterRow).filter_by(import_id=import_id).order_by(RosterRow.row_number).with_for_update().all()
     if not rows or any(r.errors for r in rows): raise HTTPException(409,"Import is empty or contains validation errors")
     if any(db.query(Student).filter_by(enrollment_number=r.enrollment_number).first() for r in rows): raise HTTPException(409,"Enrollment conflict after preview; create a new preview")

@@ -6,4 +6,4 @@ Included: backend foundation, SQLAlchemy schema, Alembic baseline, login/refresh
 
 Deferred: attendance sessions, QR, device binding, BLE, mobile clients, faculty attendance review, CCTV, hosting.
 
-Before pilot: PostgreSQL integration tests, login/upload rate limits, temporary-credential delivery, preview expiry and ownership checks, stronger audit immutability, backup/restore testing, deployment secrets, and security review. The initial migration is a metadata baseline; future schema changes should use explicit Alembic revisions.
+Before pilot: PostgreSQL integration tests, login/upload rate limits, temporary-credential delivery, stronger audit immutability, backup/restore testing, deployment secrets, and security review. The initial migration is a metadata baseline; future schema changes should use explicit Alembic revisions.

@@ -3,6 +3,7 @@ import hashlib, secrets
 from datetime import datetime, timedelta, timezone
 import jwt
 from pwdlib import PasswordHash
+from pydantic import PositiveInt
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
@@ -12,6 +13,7 @@ class Settings(BaseSettings):
     jwt_secret_key: str
     jwt_algorithm: str = "HS256"
     access_token_minutes: int = 15
+    roster_preview_ttl_hours: PositiveInt = 24
     refresh_token_days: int = 7
     bootstrap_admin_email: str | None = None
     bootstrap_admin_password: str | None = None
