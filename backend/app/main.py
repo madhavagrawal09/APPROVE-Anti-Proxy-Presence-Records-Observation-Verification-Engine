@@ -2,6 +2,10 @@ from datetime import datetime,timedelta,timezone
 import secrets
 import jwt
 from fastapi import FastAPI,Request,Depends,HTTPException,UploadFile,File
+from fastapi import Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer,HTTPAuthorizationCredentials
 from pydantic import BaseModel,Field
@@ -20,20 +24,58 @@ app.add_middleware(CORSMiddleware,allow_origins=cfg.allowed_origins,allow_creden
     allow_methods=["GET","POST","PATCH","DELETE"],allow_headers=["Authorization","Content-Type"])
 bearer=HTTPBearer(auto_error=False)
 def roles(db,user_id): return [r[0] for r in db.query(Role.name).join(UserRole).filter(UserRole.user_id==user_id).all()]
-def current_user(auth:HTTPAuthorizationCredentials|None=Depends(bearer),db:Session=Depends(get_db)):
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    if request.url.path.startswith(cfg.api_v1_prefix + "/auth/"):
+        return JSONResponse({"detail": "Invalid authentication request"}, status_code=422)
+    return await request_validation_exception_handler(request, exc)
+
+
+def credential_version(db, user_id):
+    state = db.get(CredentialState, user_id)
+    return state.version if state else 0
+
+
+def locked_user(db, user_id):
+    # All credential writers lock the user first, including on SQLite where
+    # SELECT FOR UPDATE has no effect. Refresh-session locks come second.
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(update(User).where(User.id == user_id).values(is_active=User.is_active))
+    db.expire_all()
+    return db.scalar(select(User).where(User.id == user_id).with_for_update())
+
+
+def authenticated_user(auth:HTTPAuthorizationCredentials|None=Depends(bearer),db:Session=Depends(get_db)):
     if not auth: raise HTTPException(401,"Authentication required")
-    try: uid=int(decode_access(auth.credentials)["sub"])
+    try:
+        claims = decode_access(auth.credentials)
+        uid = int(claims["sub"])
     except (jwt.PyJWTError,ValueError,KeyError): raise HTTPException(401,"Invalid or expired access token")
-    user=db.get(User,uid)
-    if not user or not user.is_active: raise HTTPException(401,"Account unavailable")
+    user = db.get(User, uid)
+    state = db.get(CredentialState, uid)
+    if (not user or not user.is_active or (state and state.pending)
+            or claims.get("version", 0) != (state.version if state else 0)
+            or claims.get("must_change_password") != user.must_change_password):
+        raise HTTPException(401, "Account or session unavailable")
     return user
+
+
+def current_user(user: User = Depends(authenticated_user)):
+    if user.must_change_password:
+        raise HTTPException(403, "Password change required")
+    return user
+
 def admin(user:User=Depends(current_user),db:Session=Depends(get_db)):
     if "admin" not in roles(db,user.id): raise HTTPException(403,"Administrator role required")
     return user
 def tokens(db,user):
+    access=access_token(user.id,roles(db,user.id),user.must_change_password,credential_version(db,user.id))
+    if user.must_change_password:
+        return {"access_token": access, "token_type": "bearer", "must_change_password": True,
+                "expires_in": cfg.access_token_minutes * 60}
     refresh=new_refresh_token(); db.add(RefreshSession(user_id=user.id,token_hash=hash_token(refresh),
         expires_at=datetime.now(timezone.utc)+timedelta(days=cfg.refresh_token_days)))
-    access=access_token(user.id,roles(db,user.id),user.must_change_password); db.commit()
+    db.commit()
     return {"access_token":access,"refresh_token":refresh,"token_type":"bearer",
         "expires_in":cfg.access_token_minutes*60,"must_change_password":user.must_change_password}
 class Login(BaseModel):
@@ -50,22 +92,26 @@ def login(data:Login,request:Request,db:Session=Depends(get_db)):
         ("login_peer", peer, cfg.login_peer_limit),
         ("login_identity_peer", peer + "\0" + data.username, cfg.login_identity_peer_limit),
     ])
-    user=db.query(User).filter_by(username=data.username).first()
-    if not user or not user.is_active or not verify_password(data.password,user.password_hash): raise HTTPException(401,"Invalid username or password")
+    uid=db.scalar(select(User.id).where(User.username == data.username))
+    user=locked_user(db, uid) if uid is not None else None
+    if not user or not user.is_active or user.password_hash == "!" or not verify_password(data.password,user.password_hash): raise HTTPException(401,"Invalid username or password")
     return tokens(db,user)
 @app.post(cfg.api_v1_prefix+"/auth/refresh")
 def refresh(data:Refresh,db:Session=Depends(get_db)):
-    old=hash_token(data.refresh_token); session=db.query(RefreshSession).filter_by(token_hash=old).with_for_update().first()
+    old=hash_token(data.refresh_token)
+    uid = db.scalar(select(RefreshSession.user_id).where(RefreshSession.token_hash == old))
+    if uid is None: raise HTTPException(401,"Refresh token invalid or expired")
+    user = locked_user(db, uid)
+    session=db.query(RefreshSession).filter_by(token_hash=old).with_for_update().first()
     now=datetime.now(timezone.utc)
     if not session or session.revoked_at or session.expires_at.replace(tzinfo=timezone.utc)<=now:
         if session and session.revoked_at:
             db.query(RefreshSession).filter_by(user_id=session.user_id).update({"revoked_at":now}); db.commit()
         raise HTTPException(401,"Refresh token invalid or expired")
-    user=db.get(User,session.user_id)
-    if not user or not user.is_active: raise HTTPException(401,"Account unavailable")
+    if not user or not user.is_active or user.must_change_password: raise HTTPException(401,"Account unavailable")
     new=new_refresh_token(); new_hash=hash_token(new); session.revoked_at=now; session.replaced_by_hash=new_hash
     db.add(RefreshSession(user_id=user.id,token_hash=new_hash,expires_at=now+timedelta(days=cfg.refresh_token_days)))
-    access=access_token(user.id,roles(db,user.id),user.must_change_password); db.commit()
+    access=access_token(user.id,roles(db,user.id),user.must_change_password,credential_version(db,user.id)); db.commit()
     return {"access_token":access,"refresh_token":new,"token_type":"bearer","expires_in":cfg.access_token_minutes*60,"must_change_password":user.must_change_password}
 @app.post(cfg.api_v1_prefix+"/auth/logout")
 def logout(data:Refresh,db:Session=Depends(get_db),user:User=Depends(current_user)):
@@ -76,12 +122,88 @@ def logout(data:Refresh,db:Session=Depends(get_db),user:User=Depends(current_use
 def me(user:User=Depends(current_user),db:Session=Depends(get_db)):
     return {"id":user.id,"username":user.username,"email":user.email,"roles":roles(db,user.id),"must_change_password":user.must_change_password}
 @app.post(cfg.api_v1_prefix+"/auth/change-password")
-def change_password(data:PasswordChange,user:User=Depends(current_user),db:Session=Depends(get_db)):
+def change_password(data:PasswordChange,user:User=Depends(authenticated_user),db:Session=Depends(get_db)):
+    user = locked_user(db, user.id)
+    if not user.is_active or user.password_hash == "!":
+        raise HTTPException(401, "Account unavailable")
     if not verify_password(data.current_password,user.password_hash): raise HTTPException(400,"Current password is incorrect")
     if data.current_password==data.new_password: raise HTTPException(400,"New password must differ")
     user.password_hash=hash_password(data.new_password); user.must_change_password=False
-    db.query(RefreshSession).filter(RefreshSession.user_id==user.id,RefreshSession.revoked_at.is_(None)).update({"revoked_at":datetime.now(timezone.utc)})
+    invalidate_credentials(db, user.id)
     db.commit(); return {"message":"Password changed; sign in again"}
+
+
+def invalidate_credentials(db, user_id):
+    state = db.get(CredentialState, user_id)
+    if state is None:
+        state = CredentialState(user_id=user_id, version=0, pending=False)
+        db.add(state)
+    state.version += 1
+    db.query(RefreshSession).filter_by(user_id=user_id, revoked_at=None).update({"revoked_at": now()})
+    return state
+
+
+def pending_account(db, username, email):
+    user = User(username=username, email=email, password_hash="!", must_change_password=True)
+    db.add(user)
+    db.flush()
+    db.add(CredentialState(user_id=user.id, pending=True))
+    return user
+
+
+class Activation(BaseModel):
+    code: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=12, max_length=128)
+
+
+@app.post(cfg.api_v1_prefix + "/admin/users/{user_id}/activation")
+def issue_activation(user_id: int, response: Response, actor: User = Depends(admin), db: Session = Depends(get_db)):
+    user = locked_user(db, user_id)
+    assigned = set(roles(db, user_id))
+    if not user or not user.is_active or not user.must_change_password or not assigned or not assigned <= {"faculty", "student"}:
+        raise HTTPException(404, "Eligible account not found")
+    state = invalidate_credentials(db, user_id)
+    action = "activation.replace" if state.code_digest else "activation.issue"
+    code = secrets.token_urlsafe(32)
+    deadline = now() + timedelta(hours=cfg.activation_ttl_hours)
+    state.pending, state.code_digest, state.expires_at = True, hash_token(code), deadline
+    user.password_hash = "!"
+    db.add(AuditLog(actor_user_id=actor.id, action=action, entity_type="user", entity_id=str(user_id)))
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return {"user_id": user_id, "code": code, "expires_at": deadline}
+
+
+@app.post(cfg.api_v1_prefix + "/auth/activate")
+def activate(data: Activation, request: Request, db: Session = Depends(get_db)):
+    peer = request.client.host if request.client else "unknown"
+    consume(db, cfg.login_window_seconds, [("activation_peer", peer, cfg.activation_peer_limit)])
+    invalid = HTTPException(400, "Invalid or expired activation code")
+    if not data.code.isascii():
+        raise invalid
+    digest = hash_token(data.code)
+    uid = db.scalar(select(CredentialState.user_id).where(CredentialState.code_digest == digest))
+    if uid is None:
+        raise invalid
+    user = locked_user(db, uid)
+    state = db.get(CredentialState, uid)
+    if (not user or not user.is_active or not state or not state.pending or state.code_digest != digest
+            or not state.expires_at):
+        raise invalid
+    deadline = state.expires_at
+    if deadline.tzinfo is None:  # SQLite stores UTC without an offset.
+        deadline = deadline.replace(tzinfo=timezone.utc)
+    if deadline <= now():
+        raise invalid
+    user.password_hash = hash_password(data.new_password)
+    user.must_change_password = False
+    invalidate_credentials(db, uid)
+    state.pending, state.code_digest, state.expires_at = False, None, None
+    db.add(AuditLog(actor_user_id=uid, action="activation.complete", entity_type="user", entity_id=str(uid)))
+    db.commit()
+    return {"message": "Account activated; sign in"}
+
+
 @app.post(cfg.api_v1_prefix+"/departments")
 def department(data:dict,db:Session=Depends(get_db),actor:User=Depends(admin)):
     name=str(data.get("name","")).strip()
@@ -125,10 +247,10 @@ def faculty(data:dict,db:Session=Depends(get_db),actor:User=Depends(admin)):
     if db.query(User).filter_by(username=username).first() or db.query(Faculty).filter_by(employee_code=code).first(): raise HTTPException(409,"Username or employee code already exists")
     role=db.query(Role).filter_by(name="faculty").first()
     if not role: raise HTTPException(500,"Run seed_roles.py first")
-    temp=secrets.token_urlsafe(16); user=User(username=username,email=data.get("email"),password_hash=hash_password(temp),must_change_password=True)
-    db.add(user); db.flush(); db.add(UserRole(user_id=user.id,role_id=role.id)); db.add(Faculty(user_id=user.id,employee_code=code,full_name=name))
+    user = pending_account(db, username, data.get("email"))
+    db.add(UserRole(user_id=user.id,role_id=role.id)); db.add(Faculty(user_id=user.id,employee_code=code,full_name=name))
     db.add(AuditLog(actor_user_id=actor.id,action="faculty.provision",entity_type="faculty",details=f"employee_code={code}"))
-    db.commit(); return {"user_id":user.id,"username":username,"temporary_password":temp,"must_change_password":True}
+    db.commit(); return {"user_id":user.id,"username":username,"pending_activation":True}
 @app.post(cfg.api_v1_prefix+"/admin/roster-imports/preview")
 async def roster_preview(section_id:int,file:UploadFile=File(...),db:Session=Depends(get_db),actor:User=Depends(admin)):
     consume(db, cfg.roster_preview_window_seconds, [("roster_preview", str(actor.id), cfg.roster_preview_limit)])
@@ -170,16 +292,16 @@ def confirm_roster(import_id:int,db:Session=Depends(get_db),actor:User=Depends(a
     if any(db.query(Student).filter_by(enrollment_number=r.enrollment_number).first() for r in rows): raise HTTPException(409,"Enrollment conflict after preview; create a new preview")
     role=db.query(Role).filter_by(name="student").first()
     if not role: raise HTTPException(500,"Run seed_roles.py first")
-    credentials=[]
+    accounts=[]
     try:
         for row in rows:
-            temp=secrets.token_urlsafe(16); user=User(username=row.enrollment_number,email=row.email,password_hash=hash_password(temp),must_change_password=True)
-            db.add(user); db.flush(); db.add(UserRole(user_id=user.id,role_id=role.id))
+            user = pending_account(db, row.enrollment_number, row.email)
+            db.add(UserRole(user_id=user.id,role_id=role.id))
             student=Student(user_id=user.id,enrollment_number=row.enrollment_number,full_name=row.full_name); db.add(student); db.flush()
-            db.add(Enrollment(student_id=student.id,section_id=batch.section_id)); credentials.append({"username":row.enrollment_number,"temporary_password":temp})
-        batch.status="confirmed"; db.add(AuditLog(actor_user_id=actor.id,action="roster.confirm",entity_type="roster_import",entity_id=str(import_id),details=f"created_students={len(credentials)}")); db.commit()
+            db.add(Enrollment(student_id=student.id,section_id=batch.section_id)); accounts.append({"user_id":user.id,"username":row.enrollment_number})
+        batch.status="confirmed"; db.add(AuditLog(actor_user_id=actor.id,action="roster.confirm",entity_type="roster_import",entity_id=str(import_id),details=f"created_students={len(accounts)}")); db.commit()
     except Exception: db.rollback(); raise
-    return {"import_id":import_id,"created_students":len(credentials),"credentials":credentials}
+    return {"import_id":import_id,"created_students":len(accounts),"accounts":accounts}
 
 
 class AssignmentInput(BaseModel):

@@ -157,3 +157,12 @@ class RateLimitBucket(Base):
     slot: Mapped[int] = mapped_column(primary_key=True)
     window_end: Mapped[int] = mapped_column(BigInteger)
     attempts: Mapped[int] = mapped_column()
+
+
+class CredentialState(Base):
+    __tablename__ = "credential_states"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    version: Mapped[int] = mapped_column(default=0)
+    pending: Mapped[bool] = mapped_column(default=False)
+    code_digest: Mapped[str | None] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

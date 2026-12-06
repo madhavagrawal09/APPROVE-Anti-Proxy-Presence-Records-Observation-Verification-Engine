@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_minutes: int = 15
     roster_preview_ttl_hours: PositiveInt = 24
+    activation_ttl_hours: PositiveInt = 24
+    activation_peer_limit: PositiveInt = 12
     login_peer_limit: PositiveInt = 120
     login_identity_peer_limit: PositiveInt = 8
     login_window_seconds: PositiveInt = 60
@@ -35,9 +37,9 @@ def hash_password(value: str) -> str: return passwords.hash(value)
 def verify_password(value: str, encoded: str) -> bool: return passwords.verify(value, encoded)
 def new_refresh_token() -> str: return secrets.token_urlsafe(48)
 def hash_token(value: str) -> str: return hashlib.sha256(value.encode()).hexdigest()
-def access_token(user_id: int, roles: list[str], must_change: bool) -> str:
+def access_token(user_id: int, roles: list[str], must_change: bool, version: int = 0) -> str:
     cfg=settings(); now=datetime.now(timezone.utc)
-    return jwt.encode({"sub":str(user_id),"roles":roles,"must_change_password":must_change,
+    return jwt.encode({"sub":str(user_id),"roles":roles,"version":version,"must_change_password":must_change,
       "iat":now,"exp":now+timedelta(minutes=cfg.access_token_minutes),"type":"access"},
       cfg.jwt_secret_key,algorithm=cfg.jwt_algorithm)
 def decode_access(value: str):

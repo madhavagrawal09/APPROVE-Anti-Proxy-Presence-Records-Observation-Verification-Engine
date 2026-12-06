@@ -41,7 +41,7 @@ def database():
         conn.execute(text(f"CREATE SCHEMA {schema}"))
     try:
         env = dict(os.environ, DATABASE_URL=scoped_url.render_as_string(hide_password=False),
-                   BOOTSTRAP_ADMIN_EMAIL=ADMIN, BOOTSTRAP_ADMIN_PASSWORD=PASSWORD)
+                   BOOTSTRAP_ADMIN_EMAIL=ADMIN, BOOTSTRAP_ADMIN_PASSWORD=PASSWORD + "-bootstrap")
         for command in (["-m", "alembic", "upgrade", "head"],
                         ["scripts/seed_roles.py"], ["scripts/bootstrap_admin.py"]):
             subprocess.run([sys.executable, *command], cwd=BACKEND, env=env, check=True)
@@ -54,7 +54,7 @@ def database():
 
 
 @pytest.fixture
-def client(database):
+def bootstrap_client(database):
     def session():
         with database() as db:
             yield db
@@ -65,6 +65,25 @@ def client(database):
             yield api
     finally:
         del app.dependency_overrides[get_db]
+
+
+@pytest.fixture
+def client(bootstrap_client):
+    # Use a separate peer so bootstrap traffic does not affect quota tests.
+    with TestClient(app, base_url="http://testserver/api/v1/", client=("bootstrap", 1)) as setup:
+        headers = login(setup, ADMIN, PASSWORD + "-bootstrap")
+        response = setup.post("auth/change-password", headers=headers, json={
+            "current_password": PASSWORD + "-bootstrap", "new_password": PASSWORD})
+        assert response.status_code == 200
+    return bootstrap_client
+
+
+def activated_login(client, account):
+    issued = client.post(f"admin/users/{account['user_id']}/activation")
+    assert issued.status_code == 200
+    assert issued.headers["Cache-Control"] == "no-store"
+    post(client, "auth/activate", {"code": issued.json()["code"], "new_password": PASSWORD})
+    return login(client, account["username"], PASSWORD)
 
 
 def login(client, username, password):
@@ -87,7 +106,7 @@ def test_admin_login_and_role_enforcement(client):
     post(client, "departments", payload)
     faculty = post(client, "admin/faculty", {"username": "fixture-faculty",
                    "employee_code": "TEST-F", "full_name": "Test Faculty"})
-    client.headers.update(login(client, faculty["username"], faculty["temporary_password"]))
+    client.headers.update(activated_login(client, faculty))
     assert client.get("auth/me").json()["roles"] == ["faculty"]
     assert client.post("departments", json={"name": "Another Department"}).status_code == 403
 
@@ -144,7 +163,7 @@ def test_confirm_creates_students_and_enrollments(client, database, preview):
 def other_admin(database):
     username = "second-admin@example.invalid"
     with database() as db:
-        user = User(username=username, password_hash=hash_password(PASSWORD))
+        user = User(username=username, password_hash=hash_password(PASSWORD), must_change_password=False)
         db.add(user)
         db.flush()
         role = db.query(Role).filter_by(name="admin").one()
@@ -206,7 +225,7 @@ def test_confirmed_import_remains_readable_and_cannot_be_reconfirmed(client, dat
 @pytest.fixture
 def teaching(client, database, preview):
     import_id, section_id = preview
-    credentials = client.post(f"admin/roster-imports/{import_id}/confirm").json()["credentials"]
+    accounts = client.post(f"admin/roster-imports/{import_id}/confirm").json()["accounts"]
     with database() as db:
         section = db.get(Section, section_id)
         branch_id, semester_id = section.branch_id, section.semester_id
@@ -217,8 +236,8 @@ def teaching(client, database, preview):
     assignment_id = post(client, "admin/teaching-assignments", assignment)["id"]
     return {"assignment": assignment, "branch_id": branch_id, "semester_id": semester_id,
             "start": {"assignment_id": assignment_id, "room_id": room["id"], "topic": "Test topic"},
-            "teacher": login(client, "teacher", faculty["temporary_password"]),
-            "student": login(client, credentials[0]["username"], credentials[0]["temporary_password"])}
+            "teacher": activated_login(client, faculty),
+            "student": activated_login(client, accounts[0])}
 
 
 def test_session_snapshot_and_concurrent_close(client, database, teaching):
@@ -260,7 +279,7 @@ def test_session_snapshot_and_concurrent_close(client, database, teaching):
 
 def test_session_role_and_assignment_scope(client, database, teaching):
     other = post(client, "admin/faculty", {"username": "other", "employee_code": "T2", "full_name": "Other"})
-    other_token = login(client, "other", other["temporary_password"])
+    other_token = activated_login(client, other)
     client.headers.update(teaching["teacher"])
     start = teaching["start"]
     path = f"faculty/sessions/{post(client, 'faculty/sessions', start)['id']}"
@@ -375,3 +394,149 @@ def test_preview_quota_per_admin_before_workbook_processing(client, other_admin,
     assert upload().status_code == 200
     with database() as db:
         assert db.query(RosterImport).count() == 3
+
+
+def test_bootstrap_and_legacy_session_invalidation(bootstrap_client, database):
+    from app.core import access_token, hash_token
+    from app.db import RefreshSession
+
+    api = bootstrap_client
+    with database() as db:
+        uid = db.query(User).one().id
+        db.add(RefreshSession(user_id=uid, token_hash=hash_token("test-legacy-refresh"),
+                              expires_at=datetime.now(timezone.utc) + timedelta(days=1)))
+        db.commit()
+    # Simulate the exact claims emitted before versioning.
+    import jwt
+    from app.core import settings, decode_access
+    claims = decode_access(access_token(uid, ["admin"], True))
+    del claims["version"]
+    legacy = {"Authorization": "Bearer " + jwt.encode(claims, settings().jwt_secret_key, algorithm="HS256")}
+    payload = {"username": ADMIN, "password": PASSWORD + "-bootstrap"}
+    limited = post(api, "auth/login", payload)
+    assert limited["must_change_password"] and "refresh_token" not in limited
+    restricted = {"Authorization": "Bearer " + limited["access_token"]}
+    for headers in (restricted, legacy):
+        assert api.post("departments", headers=headers, json={"name": "Forbidden"}).status_code == 403
+    assert api.post("auth/refresh", json={"refresh_token": "test-legacy-refresh"}).status_code == 401
+    assert api.post("auth/change-password", headers=restricted, json={
+        "current_password": payload["password"], "new_password": PASSWORD}).status_code == 200
+    for headers in (restricted, legacy):
+        assert api.get("auth/me", headers=headers).status_code == 401
+    assert api.post("auth/refresh", json={"refresh_token": "test-legacy-refresh"}).status_code == 401
+    api.headers.update(login(api, ADMIN, PASSWORD))
+    assert api.get("auth/me").json()["roles"] == ["admin"]
+
+
+def test_activation_lifecycle(client, database, monkeypatch):
+    from app import main
+    from app.core import hash_token
+    from app.db import CredentialState
+
+    client.headers.update(login(client, ADMIN, PASSWORD))
+    account = post(client, "admin/faculty", {"username": "activate-test", "full_name": "Test", "employee_code": "A"})
+    assert set(account) == {"user_id", "username", "pending_activation"}
+    path = f"admin/users/{account['user_id']}/activation"
+    def issue():
+        response = client.post(path)
+        assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+        return response.json()["code"]
+    def redeem(code):
+        return client.post("auth/activate", json={"code": code, "new_password": PASSWORD})
+    original = issue()
+    replacement = issue()
+    assert redeem(original).status_code == 400
+    with database() as db:
+        state = db.get(CredentialState, account["user_id"])
+        assert state.code_digest == hash_token(replacement)
+        boundary = state.expires_at
+        assert db.get(User, account["user_id"]).password_hash == "!"
+    with monkeypatch.context() as patch:
+        patch.setattr(main, "now", lambda: boundary)
+        assert redeem(replacement).status_code == 400
+    code = issue()
+    bad = client.post("auth/activate", json={"code": code, "new_password": "x"})
+    assert bad.status_code == 422 and code not in bad.text
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(redeem, (code, code)))
+    assert sorted(r.status_code for r in results) == [200, 400]
+    assert redeem(code).status_code == 400
+    assert client.post(path).status_code == 404
+    with database() as db:
+        state = db.get(CredentialState, account["user_id"])
+        assert not state.pending and state.code_digest is None and state.expires_at is None
+        events = db.query(AuditLog).filter_by(entity_type="user", entity_id=str(account["user_id"])).all()
+        assert [e.action for e in sorted(events, key=lambda e: e.id)] == [
+            "activation.issue", "activation.replace", "activation.replace", "activation.complete"]
+        assert all(e.details is None for e in events)
+    client.headers.update(login(client, account["username"], PASSWORD))
+    assert client.post(path).status_code == 403
+
+
+def test_activation_disabled_and_throttled(client, database, monkeypatch):
+    from app.main import cfg
+    client.headers.update(login(client, ADMIN, PASSWORD))
+    account = post(client, "admin/faculty", {"username": "inactive", "full_name": "Test", "employee_code": "D"})
+    path = f"admin/users/{account['user_id']}/activation"
+    code = client.post(path).json()["code"]
+    with database() as db:
+        db.get(User, account["user_id"]).is_active = False
+        db.commit()
+    assert client.post(path).status_code == 404
+    monkeypatch.setattr(cfg, "activation_peer_limit", 1)
+    payload = {"code": code, "new_password": PASSWORD}
+    assert client.post("auth/activate", json=payload).status_code == 400
+    denied = client.post("auth/activate", json=payload)
+    assert denied.status_code == 429 and int(denied.headers["Retry-After"]) > 0
+    assert client.post("auth/login", json={"username": "inactive", "password": PASSWORD}).status_code == 401
+
+
+def test_legacy_reissue_racing_redemption(client, database):
+    from app.db import CredentialState
+    with database() as db:
+        user = User(username="legacy-faculty", password_hash=hash_password(PASSWORD))
+        db.add(user)
+        db.flush()
+        uid = user.id
+        db.add(UserRole(user_id=uid, role_id=db.query(Role).filter_by(name="faculty").one().id))
+        db.commit()
+    old_token = login(client, "legacy-faculty", PASSWORD)
+    client.headers.update(login(client, ADMIN, PASSWORD))
+    path = f"admin/users/{uid}/activation"
+    code = client.post(path).json()["code"]
+    assert client.post("auth/login", json={"username": "legacy-faculty", "password": PASSWORD}).status_code == 401
+    assert client.get("auth/me", headers=old_token).status_code == 401
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        issuance = pool.submit(client.post, path)
+        redemption = pool.submit(client.post, "auth/activate", json={"code": code, "new_password": PASSWORD})
+        issued, redeemed = issuance.result(), redemption.result()
+    assert (issued.status_code, redeemed.status_code) in {(200, 400), (404, 200)}
+    if issued.status_code == 200:
+        post(client, "auth/activate", {"code": issued.json()["code"], "new_password": PASSWORD})
+    with database() as db:
+        assert db.get(CredentialState, uid).code_digest is None
+        assert db.query(AuditLog).filter_by(action="activation.complete", entity_id=str(uid)).count() == 1
+
+
+def test_activation_rolls_back_on_write_failure(client, database):
+    from sqlalchemy import event
+    from app.db import CredentialState
+    client.headers.update(login(client, ADMIN, PASSWORD))
+    account = post(client, "admin/faculty", {"username": "rollback", "full_name": "Test", "employee_code": "R"})
+    uid = account["user_id"]
+    code = client.post(f"admin/users/{uid}/activation").json()["code"]
+
+    def fail_audit(mapper, connection, row):
+        if row.action == "activation.complete":
+            raise RuntimeError("fixture write failure")
+
+    event.listen(AuditLog, "before_insert", fail_audit)
+    try:
+        with pytest.raises(RuntimeError, match="fixture write failure"):
+            client.post("auth/activate", json={"code": code, "new_password": PASSWORD})
+    finally:
+        event.remove(AuditLog, "before_insert", fail_audit)
+    with database() as db:
+        assert db.get(CredentialState, uid).pending
+        assert db.get(User, uid).password_hash == "!"
+    post(client, "auth/activate", {"code": code, "new_password": PASSWORD})

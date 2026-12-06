@@ -16,9 +16,21 @@ API docs: http://127.0.0.1:8000/docs — health: http://127.0.0.1:8000/health
 
 Set BOOTSTRAP_ADMIN_EMAIL and BOOTSTRAP_ADMIN_PASSWORD (minimum 16 characters) then run `python scripts/bootstrap_admin.py`. It refuses to create a second administrator.
 
-Roster workbook headers: `enrollment_number`, `full_name`; optional `email`. Preview does not create accounts. Only the administrator who created a pending preview can inspect or confirm it. Previews expire 24 hours after creation by default. Set `ROSTER_PREVIEW_TTL_HOURS` to a positive whole number of hours to change the window for all pending previews. Expired previews remain stored. Upload the workbook again to create a fresh preview. Confirmation returns temporary passwords once; transfer them only through a private approved channel and do not retain them in logs.
+Roster workbook headers: `enrollment_number`, `full_name`; optional `email`. Preview does not create accounts. Only the administrator who created a pending preview can inspect or confirm it. Previews expire 24 hours after creation by default. Set `ROSTER_PREVIEW_TTL_HOURS` to a positive whole number of hours to change the window for all pending previews. Expired previews remain stored. Upload the workbook again to create a fresh preview.
 
 Run tests with `pytest`. Before a live pilot, add PostgreSQL integration tests, secure credential delivery, backup/restore exercises, HTTPS, and secrets management.
+
+### First-login handoff
+
+Faculty provisioning returns `user_id`, `username`, and `pending_activation`. Roster confirmation returns `import_id`, `created_students`, and `accounts` containing only user IDs and usernames. This replaces the former `temporary_password` and bulk `credentials` fields. Preview and confirmation never issue codes. Pending accounts retain their enrollments and section eligibility.
+
+1. A fully activated administrator verifies the recipient and posts to `/api/v1/admin/users/{user_id}/activation`. The response contains the user ID, one opaque code and its UTC expiry, with `Cache-Control: no-store`. The code is shown once. Reissue to the same pending user replaces the old code immediately. Issuance also supports faculty and students still using legacy temporary passwords and disables that password. Activated, disabled and administrator accounts are ineligible.
+2. Use an institution-approved private handoff to the verified individual. The backend has no delivery integration. Use HTTPS, disable request/response body logging and tracing at proxies and clients, and keep codes out of URLs, spreadsheets, and support tickets. If delivery fails, reissue one code. The database stores only its digest.
+3. The recipient posts `code` and `new_password` (12–128 characters) in the JSON body of `/api/v1/auth/activate`, then signs in normally. Codes expire after `ACTIVATION_TTL_HOURS` (default 24), including at the exact deadline. Successful redemption consumes the code. Unusable codes share one error response.
+
+Bootstrap and legacy users with `must_change_password` receive a password-change-only access token and no refresh token. Send it to `/api/v1/auth/change-password` with the current and new passwords, then sign in again. Password change, activation, and reissue invalidate earlier access and refresh sessions. Existing activated users retain their credentials, and disabled accounts stay disabled. Recovery here covers the first-login handoff only.
+
+Before rollout, update provisioning and bootstrap clients to these response contracts. Quiesce old workers, run `alembic upgrade head` through `0004_first_login`, then start only the new workers. The additive revision creates an initially empty table. Existing users begin at credential version zero and compatible pre-upgrade access tokens remain subject to the database gate. Keep clocks synchronized. A schema downgrade discards activation and revocation state: plan recovery from a consistent backup and invalidate tokens before restoring old code.
 
 ### Manual faculty sessions
 
@@ -32,10 +44,11 @@ The start transaction snapshots students with active accounts and active enrollm
 |---|---|---|---|
 | Login | Client address across usernames | 120 per minute | `LOGIN_PEER_LIMIT`, `LOGIN_WINDOW_SECONDS` |
 | Login | Submitted username and client address | 8 per minute | `LOGIN_IDENTITY_PEER_LIMIT`, `LOGIN_WINDOW_SECONDS` |
+| Activation redemption | Client address | 12 per minute | `ACTIVATION_PEER_LIMIT`, `LOGIN_WINDOW_SECONDS` |
 | Roster preview | Authenticated administrator ID | 10 per minute | `ROSTER_PREVIEW_LIMIT`, `ROSTER_PREVIEW_WINDOW_SECONDS` |
 
 All settings take positive integers. Each admitted login counts before account lookup, including successful logins and unknown usernames. The larger address budget accommodates shared campus networks. Each authorized preview counts before the handler reads the uploaded file or parses the workbook, including invalid workbooks. FastAPI has already parsed and potentially spooled the multipart body at that point. Configure request size and upload time limits at the ingress.
 
-Exhausted quotas return HTTP 429 with `Retry-After` in seconds. Windows align to Unix time boundaries. A burst spanning a boundary can consume two windows' allowances. PostgreSQL workers share atomic counters. Keep worker clocks synchronized and use identical limits and a shared JWT secret. The three key spaces each have 65,536 secret-hashed slots, reused across windows. Unrelated keys can occasionally share a quota. Rotating the secret changes their mapping. The table stores counters and deadlines without raw addresses or usernames.
+Exhausted quotas return HTTP 429 with `Retry-After` in seconds. Windows align to Unix time boundaries. A burst spanning a boundary can consume two windows' allowances. PostgreSQL workers share atomic counters. Keep worker clocks synchronized and use identical limits and a shared JWT secret. The four key spaces each have 65,536 secret-hashed slots, reused across windows. Unrelated keys can occasionally share a quota. Rotating the secret changes their mapping. The table stores counters and deadlines without raw addresses or usernames.
 
 The application uses the ASGI client address. For a direct deployment start Uvicorn with `--no-proxy-headers`. Behind a reverse proxy, trust only the actual ingress addresses with `--forwarded-allow-ips`, restrict direct backend access, and configure the ingress to replace incoming forwarding headers. With address forwarding disabled, users behind one proxy share its address budget. Tune the limits using expected campus traffic before deployment.
