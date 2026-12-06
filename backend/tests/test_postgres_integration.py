@@ -540,3 +540,30 @@ def test_activation_rolls_back_on_write_failure(client, database):
         assert db.get(CredentialState, uid).pending
         assert db.get(User, uid).password_hash == "!"
     post(client, "auth/activate", {"code": code, "new_password": PASSWORD})
+
+
+@pytest.mark.parametrize("mutation", [
+    "UPDATE audit_logs SET details = 'changed'",
+    "DELETE FROM audit_logs",
+    "TRUNCATE TABLE audit_logs",
+])
+def test_audit_log_is_append_only(database, mutation):
+    from sqlalchemy.exc import DBAPIError
+
+    def event(action):
+        return AuditLog(action=action, entity_type="synthetic", details="original")
+
+    with database.begin() as db:
+        db.add(event("fixture.committed"))
+    with pytest.raises(DBAPIError) as denied:
+        with database.begin() as db:
+            db.add(event("fixture.rolled_back"))
+            db.flush()
+            db.execute(text(mutation))
+    assert denied.value.orig.sqlstate == "42501"
+    assert denied.value.orig.diag.message_primary == "audit_logs is append-only"
+    with database.begin() as db:
+        db.add(event("fixture.next"))
+    with database() as db:
+        assert db.query(AuditLog.action, AuditLog.details).order_by(AuditLog.id).all() == [
+            ("fixture.committed", "original"), ("fixture.next", "original")]
