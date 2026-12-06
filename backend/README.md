@@ -14,6 +14,12 @@ uvicorn app.main:app --reload
 ```
 API docs: http://127.0.0.1:8000/docs — health: http://127.0.0.1:8000/health
 
+### Pilot startup settings
+
+Set `ENVIRONMENT=pilot` in the API process environment or its working directory's private `.env`. The default is `development`; `test` also permits SQLite. `production` applies the pilot checks. The legacy `APP_ENV` setting is accepted and must agree if both names are set. Unknown mode values stop startup.
+
+Set `DATABASE_URL` to a `postgresql+psycopg://` URL with a database name and provision its credentials privately. Generate a dedicated signing key once with Python's `secrets.token_urlsafe(48)` and supply it as `JWT_SECRET_KEY` from private secret storage to every worker. Keep it out of source control and logs. Settings validation rejects keys shorter than 32 UTF-8 bytes, surrounding whitespace, single repeated characters, and recognized placeholder markers. These checks cannot measure entropy. The startup guard validates configuration; the database must still be reachable and migrated for database-backed routes.
+
 Set BOOTSTRAP_ADMIN_EMAIL and BOOTSTRAP_ADMIN_PASSWORD (minimum 16 characters) then run `python scripts/bootstrap_admin.py`. It refuses to create a second administrator.
 
 Roster workbook headers: `enrollment_number`, `full_name`; optional `email`. Preview does not create accounts. Only the administrator who created a pending preview can inspect or confirm it. Previews expire 24 hours after creation by default. Set `ROSTER_PREVIEW_TTL_HOURS` to a positive whole number of hours to change the window for all pending previews. Expired previews remain stored. Upload the workbook again to create a fresh preview.
