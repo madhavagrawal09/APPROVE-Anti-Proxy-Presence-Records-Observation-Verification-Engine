@@ -567,3 +567,68 @@ def test_audit_log_is_append_only(database, mutation):
     with database() as db:
         assert db.query(AuditLog.action, AuditLog.details).order_by(AuditLog.id).all() == [
             ("fixture.committed", "original"), ("fixture.next", "original")]
+
+
+@pytest.fixture
+def fail_audit_insert():
+    from sqlalchemy import event
+    from contextlib import contextmanager
+
+    @contextmanager
+    def fail(action):
+        def reject(mapper, connection, row):
+            if row.action == action:
+                raise RuntimeError("synthetic audit failure")
+        event.listen(AuditLog, "before_insert", reject)
+        try:
+            with pytest.raises(RuntimeError, match="synthetic audit failure"):
+                yield
+        finally:
+            event.remove(AuditLog, "before_insert", reject)
+    return fail
+
+
+def test_password_change_audit(bootstrap_client, database, fail_audit_insert):
+    api = bootstrap_client
+    initial = PASSWORD + "-bootstrap"
+    api.headers.update(login(api, ADMIN, initial))
+    path = "auth/change-password"
+    payload = {"current_password": initial, "new_password": PASSWORD}
+    assert api.post(path, json={**payload, "current_password": "wrong"}).status_code == 400
+    assert api.post(path, json={**payload, "new_password": initial}).status_code == 400
+    with fail_audit_insert("password.change"):
+        api.post(path, json=payload)
+    # The same restricted token and bootstrap password still work after rollback.
+    assert api.post(path, json=payload).status_code == 200
+    assert api.post(path, json=payload).status_code == 401
+    api.headers.update(login(api, ADMIN, PASSWORD))
+    assert api.post(path, json={"current_password": PASSWORD, "new_password": PASSWORD + "-next"}).status_code == 200
+    with database() as db:
+        uid = db.query(User).filter_by(username=ADMIN).one().id
+        rows = db.query(AuditLog).filter_by(action="password.change").all()
+        assert len(rows) == 2
+        for row in rows:
+            assert (row.actor_user_id, row.entity_type, row.entity_id, row.details) == (uid, "user", str(uid), None)
+            assert row.created_at.tzinfo is not None
+
+
+def test_teaching_assignment_audit(client, database, teaching, fail_audit_insert):
+    path = "admin/teaching-assignments"
+    assignment = teaching["assignment"]
+    subject = post(client, "subjects", {"branch_id": teaching["branch_id"], "code": "T2", "name": "Second subject"})
+    payload = {**assignment, "subject_id": subject["id"]}
+    assert client.post(path, json=assignment).status_code == 409
+    assert client.post(path, json={**payload, "section_id": -1}).status_code == 404
+    assert client.post(path, json=payload, headers=teaching["teacher"]).status_code == 403
+    with fail_audit_insert("teaching_assignment.create"):
+        client.post(path, json=payload)
+    # A committed assignment after the injected failure would make this retry conflict.
+    second_id = post(client, path, payload)["id"]
+    assert client.post(path, json=payload).status_code == 409
+    with database() as db:
+        uid = db.query(User).filter_by(username=ADMIN).one().id
+        rows = db.query(AuditLog).filter_by(action="teaching_assignment.create").order_by(AuditLog.id).all()
+        assert [row.entity_id for row in rows] == [str(teaching["start"]["assignment_id"]), str(second_id)]
+        for row in rows:
+            assert (row.actor_user_id, row.entity_type, row.details) == (uid, "teaching_assignment", None)
+            assert row.created_at.tzinfo is not None

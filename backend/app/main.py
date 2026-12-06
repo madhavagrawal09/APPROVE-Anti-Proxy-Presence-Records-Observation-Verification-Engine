@@ -130,6 +130,8 @@ def change_password(data:PasswordChange,user:User=Depends(authenticated_user),db
     if data.current_password==data.new_password: raise HTTPException(400,"New password must differ")
     user.password_hash=hash_password(data.new_password); user.must_change_password=False
     invalidate_credentials(db, user.id)
+    db.add(AuditLog(actor_user_id=user.id, action="password.change", entity_type="user",
+                    entity_id=str(user.id)))
     db.commit(); return {"message":"Password changed; sign in again"}
 
 
@@ -337,10 +339,13 @@ def assign_teaching(data: AssignmentInput, actor: User = Depends(admin), db: Ses
     assignment = TeachingAssignment(faculty_id=profile.id, section_id=section.id, subject_id=subject.id)
     db.add(assignment)
     try:
-        db.commit()
+        db.flush()
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, "Teaching assignment conflicts with existing data")
+    db.add(AuditLog(actor_user_id=actor.id, action="teaching_assignment.create", entity_type="teaching_assignment",
+                    entity_id=str(assignment.id)))
+    db.commit()
     return {"id": assignment.id}
 
 
