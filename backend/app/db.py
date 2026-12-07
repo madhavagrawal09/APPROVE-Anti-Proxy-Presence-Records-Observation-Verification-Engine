@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import BigInteger, create_engine, ForeignKey, String, Integer, Boolean, DateTime, JSON, Text, UniqueConstraint
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKeyConstraint, create_engine, ForeignKey, String, Integer, Boolean, DateTime, JSON, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from app.core import settings
 
@@ -149,6 +149,19 @@ class SessionParticipant(Base):
     __tablename__ = "session_participants"
     session_id: Mapped[int] = mapped_column(ForeignKey("attendance_sessions.id"), primary_key=True)
     student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), primary_key=True)
+
+
+class AttendanceAttempt(Base):
+    __tablename__ = "attendance_attempts"
+    __table_args__ = (
+        ForeignKeyConstraint(["session_id", "student_id"],
+                             ["session_participants.session_id", "session_participants.student_id"]),
+        CheckConstraint("status = 'PENDING_REVIEW'", name="attendance_attempt_pending"),
+    )
+    session_id: Mapped[int] = mapped_column(primary_key=True)
+    student_id: Mapped[int] = mapped_column(primary_key=True)
+    attempted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    status: Mapped[str] = mapped_column(String(20), default="PENDING_REVIEW")
 
 
 class RateLimitBucket(Base):

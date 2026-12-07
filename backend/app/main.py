@@ -395,13 +395,52 @@ def inspect_session(session: AttendanceSession = Depends(owned_session), db: Ses
             "closed_at": session.closed_at, "student_ids": students}
 
 
+def lock_session(db: Session, session_id: int):
+    # Serialize the open-state decision and timestamp with faculty closure.
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(update(AttendanceSession).where(AttendanceSession.id == session_id)
+                   .values(closed_at=AttendanceSession.closed_at))
+    return db.get(AttendanceSession, session_id, with_for_update=True, populate_existing=True)
+
+
+class CheckInInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+@app.post(cfg.api_v1_prefix + "/student/sessions/{session_id}/check-in")
+def check_in(session_id: int, request: Request, data: CheckInInput | None = None,
+             user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if "student" not in roles(db, user.id):
+        raise HTTPException(403, "Student role required")
+    if request.query_params:
+        raise HTTPException(422, "Check-in takes no query parameters")
+    student_id = db.scalar(select(Student.id).join(SessionParticipant)
+                           .where(Student.user_id == user.id, SessionParticipant.session_id == session_id))
+    if student_id is None:
+        raise HTTPException(404, "Session not found")
+    session = lock_session(db, session_id)
+    if session.closed_at is not None:
+        raise HTTPException(409, "Session is closed")
+    attempt = db.get(AttendanceAttempt, (session_id, student_id))
+    if attempt is None:
+        attempt = AttendanceAttempt(session_id=session_id, student_id=student_id)
+        db.add(attempt)
+        db.flush()
+    attempted_at = attempt.attempted_at
+    if attempted_at.tzinfo is None:  # SQLite stores UTC without the offset.
+        attempted_at = attempted_at.replace(tzinfo=timezone.utc)
+    result = {"session_id": session_id, "student_id": student_id,
+              "status": attempt.status, "attempted_at": attempted_at}
+    db.commit()
+    return result
+
+
 @app.post(cfg.api_v1_prefix + "/faculty/sessions/{session_id}/close")
 def close_session(session: AttendanceSession = Depends(owned_session), profile: Faculty = Depends(faculty_profile),
                   db: Session = Depends(get_db)):
-    changed = db.execute(update(AttendanceSession).where(
-        AttendanceSession.id == session.id, AttendanceSession.closed_at.is_(None)
-    ).values(closed_at=now()))
-    if changed.rowcount:
+    session = lock_session(db, session.id)
+    if session.closed_at is None:
+        session.closed_at = now()
         db.add(AuditLog(actor_user_id=profile.user_id, action="session.close", entity_type="attendance_session",
                         entity_id=str(session.id)))
     db.commit()

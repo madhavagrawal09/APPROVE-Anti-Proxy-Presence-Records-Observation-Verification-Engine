@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
@@ -13,10 +14,11 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from app.core import hash_password
-from app.db import AttendanceSession, AuditLog, Section, SessionParticipant, TeachingAssignment
+from app.db import AttendanceAttempt, AttendanceSession, AuditLog, Section, SessionParticipant, TeachingAssignment
 from app.db import Enrollment, Role, RosterImport, RosterRow, Student, User, UserRole, get_db
 from app.main import app
 
@@ -293,6 +295,110 @@ def test_session_role_and_assignment_scope(client, database, teaching):
     assert client.get(path).status_code == 401
     with database() as db:
         assert db.query(AttendanceSession).one().closed_at is None
+
+
+def test_pending_check_in_and_retries(client, database, teaching):
+    opened = client.post("faculty/sessions", json=teaching["start"], headers=teaching["teacher"]).json()
+    path = f"student/sessions/{opened['id']}/check-in"
+    assert client.post(path).status_code == 403  # admin
+    assert client.post(path, headers=teaching["teacher"]).status_code == 403
+    client.headers.pop("Authorization")
+    assert client.post(path).status_code == 401
+    client.headers.update(teaching["student"])
+    assert client.post(path, json={"student_id": 2, "verified": True}).status_code == 422
+    assert client.post(path, params={"status": "VERIFIED_PRESENT"}).status_code == 422
+    with database() as db:
+        assert db.query(AttendanceAttempt).count() == 0
+        student = db.query(Student).filter_by(enrollment_number=ROWS[0][0]).one()
+        student_id = student.id
+        db.query(Enrollment).filter_by(student_id=student_id).update({"is_active": False})
+        db.commit()
+    barrier = Barrier(2)
+
+    def submit(_):
+        barrier.wait(timeout=10)
+        return client.post(path)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(submit, range(2)))
+    assert [r.status_code for r in replies] == [200, 200]
+    receipt = replies[0].json()
+    assert receipt == replies[1].json() == client.post(path).json()
+    assert receipt == {"session_id": opened["id"], "student_id": student_id,
+                       "attempted_at": receipt["attempted_at"], "status": "PENDING_REVIEW"}
+    with database() as db:
+        attempt = db.query(AttendanceAttempt).one()
+        assert attempt.attempted_at == datetime.fromisoformat(receipt["attempted_at"])
+    with database() as db:
+        db.add(AttendanceAttempt(session_id=opened["id"], student_id=student_id))
+        with pytest.raises(IntegrityError):
+            db.commit()
+    assert client.post(f"faculty/sessions/{opened['id']}/close", headers=teaching["teacher"]).status_code == 200
+    assert client.post(path).status_code == 409
+    with database() as db:
+        assert db.query(AttendanceAttempt).one().status == "PENDING_REVIEW"
+
+
+def test_check_in_requires_frozen_eligibility(client, teaching, database):
+    with database() as db:
+        student_id = db.query(Student.id).filter_by(enrollment_number=ROWS[0][0]).scalar()
+        db.query(Enrollment).filter_by(student_id=student_id).update({"is_active": False})
+        db.commit()
+    session_id = client.post("faculty/sessions", json=teaching["start"], headers=teaching["teacher"]).json()["id"]
+    with database() as db:
+        db.query(Enrollment).filter_by(student_id=student_id).update({"is_active": True})
+        db.commit()
+    for target in (session_id, 0):
+        assert client.post(f"student/sessions/{target}/check-in", headers=teaching["student"]).status_code == 404
+    with database() as db:
+        assert db.query(AttendanceAttempt).count() == 0
+        db.add(AttendanceAttempt(session_id=session_id, student_id=student_id))
+        with pytest.raises(IntegrityError):
+            db.commit()
+
+
+def test_check_in_races_with_close(client, teaching, database):
+    session_id = client.post("faculty/sessions", json=teaching["start"], headers=teaching["teacher"]).json()["id"]
+    barrier = Barrier(2)
+
+    def send(path, headers):
+        barrier.wait(timeout=10)
+        return client.post(path, headers=headers)
+
+    check_in = f"student/sessions/{session_id}/check-in"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        close = pool.submit(send, f"faculty/sessions/{session_id}/close", teaching["teacher"])
+        submit = pool.submit(send, check_in, teaching["student"])
+        assert close.result().status_code == 200
+        status = submit.result().status_code
+    assert status in (200, 409)
+    assert client.post(check_in, headers=teaching["student"]).status_code == 409
+    with database() as db:
+        attempts = db.query(AttendanceAttempt).all()
+        assert len(attempts) == int(status == 200)
+        if attempts:
+            assert attempts[0].attempted_at <= db.get(AttendanceSession, session_id).closed_at
+
+
+def test_upgrade_preserves_session_snapshot(client, teaching, database):
+    with database() as db:
+        env = dict(os.environ, DATABASE_URL=db.get_bind().url.render_as_string(hide_password=False))
+
+    def migrate(direction, revision):
+        subprocess.run([sys.executable, "-m", "alembic", direction, revision],
+                       cwd=BACKEND, env=env, check=True)
+
+    migrate("downgrade", "0005_append_only_audit")
+    client.headers.update(teaching["teacher"])
+    opened = post(client, "faculty/sessions", teaching["start"])
+    path = f"faculty/sessions/{opened['id']}"
+    before = client.get(path).json()
+    assert len(before["student_ids"]) == 2
+    migrate("upgrade", "head")
+    assert client.get(path).json() == before
+    with database() as db:
+        assert db.query(AttendanceAttempt).count() == 0
+    assert client.post(f"student/sessions/{opened['id']}/check-in", headers=teaching["student"]).status_code == 200
 
 
 def test_invalid_assignments_and_session_inputs(client, database, teaching):
