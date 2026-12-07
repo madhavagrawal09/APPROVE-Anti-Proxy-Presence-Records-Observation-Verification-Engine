@@ -180,3 +180,25 @@ class CredentialState(Base):
     pending: Mapped[bool] = mapped_column(default=False)
     code_digest: Mapped[str | None] = mapped_column(String(64), unique=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RoomAnchor(Base):
+    __tablename__ = "room_anchors"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    room_id: Mapped[int] = mapped_column(ForeignKey("rooms.id"))
+    credential_digest: Mapped[str] = mapped_column(String(64), unique=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_issued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    session_id: Mapped[int | None] = mapped_column(ForeignKey("attendance_sessions.id"))
+    payload_digest: Mapped[str | None] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class BleEvidence(Base):
+    __tablename__ = "ble_evidence"
+    __table_args__ = (ForeignKeyConstraint(
+        ["session_id", "student_id"], ["attendance_attempts.session_id", "attendance_attempts.student_id"]),)
+    session_id: Mapped[int] = mapped_column(primary_key=True)
+    student_id: Mapped[int] = mapped_column(primary_key=True)
+    anchor_id: Mapped[int] = mapped_column(ForeignKey("room_anchors.id"))
+    verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

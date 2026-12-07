@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.core import settings,hash_password,verify_password,new_refresh_token,hash_token,access_token,decode_access
 from app.db import *
+from app.ble import advertisement
 from app.session_qr import display_payload
 from app.rate_limits import consume
 from app.roster import parse_roster,validate_roster
@@ -417,7 +418,72 @@ def session_qr(response: Response, session: AttendanceSession = Depends(owned_se
     return {"qr_payload": payload, "expires_at": expires_at}
 
 
+@app.post(cfg.api_v1_prefix + "/admin/rooms/{room_id}/anchors")
+def register_anchor(room_id: int, response: Response, actor: User = Depends(admin), db: Session = Depends(get_db)):
+    if not db.get(Room, room_id):
+        raise HTTPException(404, "Room not found")
+    credential = secrets.token_urlsafe(32)
+    anchor = RoomAnchor(room_id=room_id, credential_digest=hash_token(credential))
+    db.add(anchor)
+    db.flush()
+    db.add(AuditLog(actor_user_id=actor.id, action="anchor.register", entity_type="room_anchor",
+                    entity_id=str(anchor.id)))
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return {"id": anchor.id, "room_id": room_id, "credential": credential}
+
+
+@app.get(cfg.api_v1_prefix + "/admin/anchors/{anchor_id}")
+def anchor_status(anchor_id: int, actor: User = Depends(admin), db: Session = Depends(get_db)):
+    anchor = db.get(RoomAnchor, anchor_id)
+    if not anchor:
+        raise HTTPException(404, "Anchor not found")
+    return {"id": anchor.id, "room_id": anchor.room_id, "revoked_at": anchor.revoked_at,
+            "last_issued_at": anchor.last_issued_at}
+
+
+@app.post(cfg.api_v1_prefix + "/admin/anchors/{anchor_id}/revoke")
+def revoke_anchor(anchor_id: int, actor: User = Depends(admin), db: Session = Depends(get_db)):
+    changed = db.execute(update(RoomAnchor).where(RoomAnchor.id == anchor_id, RoomAnchor.revoked_at.is_(None))
+                         .values(revoked_at=now(), payload_digest=None))
+    if changed.rowcount:
+        db.add(AuditLog(actor_user_id=actor.id, action="anchor.revoke", entity_type="room_anchor",
+                        entity_id=str(anchor_id)))
+    elif not db.get(RoomAnchor, anchor_id):
+        raise HTTPException(404, "Anchor not found")
+    db.commit()
+    return {"id": anchor_id, "revoked": True}
+
+
+@app.post(cfg.api_v1_prefix + "/anchor/sessions/{session_id}/advertisement")
+def issue_advertisement(session_id: int, response: Response, auth: HTTPAuthorizationCredentials | None = Depends(bearer),
+                       db: Session = Depends(get_db)):
+    if not auth:
+        raise HTTPException(401, "Invalid anchor credential")
+    anchor = db.scalar(select(RoomAnchor).where(RoomAnchor.credential_digest == hash_token(auth.credentials),
+                                                RoomAnchor.revoked_at.is_(None)))
+    if not anchor:
+        raise HTTPException(401, "Invalid anchor credential")
+    session = lock_session(db, session_id)
+    if not session or session.room_id != anchor.room_id:
+        raise HTTPException(404, "Session not found")
+    if session.closed_at is not None:
+        raise HTTPException(409, "Session is closed")
+    # Both issuance and verification acquire the session lock before the anchor lock.
+    anchor = db.get(RoomAnchor, anchor.id, with_for_update=True, populate_existing=True)
+    if anchor.revoked_at is not None:
+        raise HTTPException(401, "Invalid anchor credential")
+    at = now()
+    payload, expires = advertisement(auth.credentials, session_id, at)
+    anchor.session_id, anchor.payload_digest = session_id, hash_token(payload)
+    anchor.last_issued_at, anchor.expires_at = at, expires
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return {"ble_payload": payload, "expires_at": expires}
+
+
 class CheckInInput(BaseModel):
+    ble_payload: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$", max_length=32)
     qr_payload: str | None = Field(default=None, pattern=r"^qr1\.[0-9a-f]{64}$", max_length=68)
     model_config = ConfigDict(extra="forbid")
 
@@ -434,12 +500,31 @@ def check_in(session_id: int, request: Request, data: CheckInInput | None = None
     if student_id is None:
         raise HTTPException(404, "Session not found")
     proof = data.qr_payload if data else None
+    ble = data.ble_payload if data else None
+    quotas = []
     if proof is not None:
-        consume(db, 60, [("qr_submit", str(user.id), 30)])
+        quotas.append(("qr_submit", str(user.id), 30))
+    if ble is not None:
+        quotas.append(("ble_submit", str(user.id), 30))
+    if quotas:
+        consume(db, 60, quotas)
     session = lock_session(db, session_id)
     if session.closed_at is not None:
         raise HTTPException(409, "Session is closed")
+    if ble is not None:
+        anchor = db.scalar(select(RoomAnchor).where(
+            RoomAnchor.payload_digest == hash_token(ble), RoomAnchor.session_id == session_id,
+            RoomAnchor.room_id == session.room_id, RoomAnchor.revoked_at.is_(None)).with_for_update())
     checked_at = now()
+    if ble is not None:
+        if anchor is None:
+            raise HTTPException(422, "Invalid or expired room advertisement")
+        # Compare in UTC; SQLite returns offset-naive values stored as UTC.
+        issued, expires = anchor.last_issued_at, anchor.expires_at
+        if issued.tzinfo is None:
+            issued, expires = issued.replace(tzinfo=timezone.utc), expires.replace(tzinfo=timezone.utc)
+        if not issued <= checked_at < expires:
+            raise HTTPException(422, "Invalid or expired room advertisement")
     if proof is not None:
         expected, _ = display_payload(session.id, checked_at)
         if not secrets.compare_digest(expected, proof):
@@ -451,11 +536,18 @@ def check_in(session_id: int, request: Request, data: CheckInInput | None = None
         db.flush()
     if proof is not None and attempt.qr_verified_at is None:
         attempt.qr_verified_at = checked_at
+    evidence = db.get(BleEvidence, (session_id, student_id))
+    if ble is not None and evidence is None:
+        evidence = BleEvidence(session_id=session_id, student_id=student_id, anchor_id=anchor.id, verified_at=checked_at)
+        db.add(evidence)
     attempted_at = attempt.attempted_at
     if attempted_at.tzinfo is None:  # SQLite stores UTC without the offset.
         attempted_at = attempted_at.replace(tzinfo=timezone.utc)
     result = {"session_id": session_id, "student_id": student_id,
               "status": attempt.status, "attempted_at": attempted_at}
+    if evidence:
+        verified = evidence.verified_at
+        result["ble_verified_at"] = verified if verified.tzinfo else verified.replace(tzinfo=timezone.utc)
     if attempt.qr_verified_at is not None:
         verified = attempt.qr_verified_at
         result["qr_verified_at"] = verified if verified.tzinfo else verified.replace(tzinfo=timezone.utc)
