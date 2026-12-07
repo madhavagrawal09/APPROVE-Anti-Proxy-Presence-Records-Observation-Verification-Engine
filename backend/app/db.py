@@ -162,6 +162,7 @@ class AttendanceAttempt(Base):
     student_id: Mapped[int] = mapped_column(primary_key=True)
     attempted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     status: Mapped[str] = mapped_column(String(20), default="PENDING_REVIEW")
+    qr_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class RateLimitBucket(Base):

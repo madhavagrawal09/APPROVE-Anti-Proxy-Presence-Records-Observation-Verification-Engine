@@ -68,3 +68,11 @@ Use a separate migration owner. Give the runtime role schema USAGE, SELECT and I
 ### Student check-in attempt
 
 An authenticated student can POST to `/api/v1/student/sessions/{session_id}/check-in` with no body or query parameters. The API uses the student's account and the roster frozen at session start. While the session is open, an initial request and retries return HTTP 200 with the same session ID, student ID, server timestamp and `PENDING_REVIEW` status. An ineligible or unknown session returns 404. Once closed, an eligible student's request returns 409, including retries. A pending attempt records no attendance outcome and supplies no evidence of presence.
+
+### Rotating classroom QR
+
+The assigned faculty account can GET `/api/v1/faculty/sessions/{session_id}/qr` while the session is open. Render the returned opaque `qr_payload` as the QR and refresh at the UTC `expires_at` boundary. The response uses `Cache-Control: no-store`. Send the payload only in a JSON body on the existing student check-in endpoint, e.g. `{"qr_payload":"<scanned value>"}`. Use TLS and exclude bodies from telemetry.
+
+Each 30-second UTC window has one deterministic display value per session across workers. The service uses HMAC-SHA256 with a versioned, purpose-specific key derived from the server JWT signing secret, authenticating the session ID and window number. Only the current window is accepted, with no grace period. Synchronize server clocks. Rotating the shared signing secret invalidates outstanding displays and existing login tokens. The display contains no identifiers or personal data.
+
+Different eligible students may use one display. Each student's attempt can acquire its first `qr_verified_at` once, including a pending attempt originally made without a code. A valid retry returns the existing evidence timestamp. Invalid or expired submissions return 422 without writing evidence. Proof submissions are limited to 30 per minute per authenticated student using the shared quota store. Bodyless check-in remains supported. Only the server verification time is persisted. All receipts remain pending faculty review. A shared live code can be relayed, so accepting it does not establish physical presence.

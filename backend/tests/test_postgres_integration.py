@@ -236,7 +236,7 @@ def teaching(client, database, preview):
     faculty = post(client, "admin/faculty", {"username": "teacher", "employee_code": "T1", "full_name": "Teacher"})
     assignment = {"faculty_user_id": faculty["user_id"], "section_id": section_id, "subject_id": subject["id"]}
     assignment_id = post(client, "admin/teaching-assignments", assignment)["id"]
-    return {"assignment": assignment, "branch_id": branch_id, "semester_id": semester_id,
+    return {"accounts": accounts, "assignment": assignment, "branch_id": branch_id, "semester_id": semester_id,
             "start": {"assignment_id": assignment_id, "room_id": room["id"], "topic": "Test topic"},
             "teacher": activated_login(client, faculty),
             "student": activated_login(client, accounts[0])}
@@ -348,6 +348,9 @@ def test_check_in_requires_frozen_eligibility(client, teaching, database):
     with database() as db:
         db.query(Enrollment).filter_by(student_id=student_id).update({"is_active": True})
         db.commit()
+    display = client.get(f"faculty/sessions/{session_id}/qr", headers=teaching["teacher"]).json()
+    assert client.post(f"student/sessions/{session_id}/check-in", headers=teaching["student"],
+                       json={"qr_payload": display["qr_payload"]}).status_code == 404
     for target in (session_id, 0):
         assert client.post(f"student/sessions/{target}/check-in", headers=teaching["student"]).status_code == 404
     with database() as db:
@@ -357,18 +360,23 @@ def test_check_in_requires_frozen_eligibility(client, teaching, database):
             db.commit()
 
 
-def test_check_in_races_with_close(client, teaching, database):
+@pytest.mark.parametrize("with_qr", [False, True])
+def test_check_in_races_with_close(client, teaching, database, monkeypatch, with_qr):
     session_id = client.post("faculty/sessions", json=teaching["start"], headers=teaching["teacher"]).json()["id"]
+    fixed = datetime.now(timezone.utc)
+    monkeypatch.setattr("app.main.now", lambda: fixed)
+    path = f"faculty/sessions/{session_id}/qr"
+    body = {"qr_payload": client.get(path, headers=teaching["teacher"]).json()["qr_payload"]} if with_qr else None
     barrier = Barrier(2)
 
-    def send(path, headers):
+    def send(path, headers, json=None):
         barrier.wait(timeout=10)
-        return client.post(path, headers=headers)
+        return client.post(path, headers=headers, json=json)
 
     check_in = f"student/sessions/{session_id}/check-in"
     with ThreadPoolExecutor(max_workers=2) as pool:
         close = pool.submit(send, f"faculty/sessions/{session_id}/close", teaching["teacher"])
-        submit = pool.submit(send, check_in, teaching["student"])
+        submit = pool.submit(send, check_in, teaching["student"], body)
         assert close.result().status_code == 200
         status = submit.result().status_code
     assert status in (200, 409)
@@ -378,6 +386,7 @@ def test_check_in_races_with_close(client, teaching, database):
         assert len(attempts) == int(status == 200)
         if attempts:
             assert attempts[0].attempted_at <= db.get(AttendanceSession, session_id).closed_at
+            assert attempts[0].qr_verified_at == (fixed if with_qr else None)
 
 
 def test_upgrade_preserves_session_snapshot(client, teaching, database):
@@ -738,3 +747,89 @@ def test_teaching_assignment_audit(client, database, teaching, fail_audit_insert
         for row in rows:
             assert (row.actor_user_id, row.entity_type, row.details) == (uid, "teaching_assignment", None)
             assert row.created_at.tzinfo is not None
+
+
+def test_qr_rotation_authorization_and_scope(client, database, teaching, monkeypatch):
+    other = post(client, "admin/faculty", {"username": "qr-other", "employee_code": "Q2", "full_name": "Other"})
+    other_headers = activated_login(client, other)
+    client.headers.update(teaching["teacher"])
+    first = post(client, "faculty/sessions", teaching["start"])["id"]
+    second = post(client, "faculty/sessions", teaching["start"])["id"]
+    path = f"faculty/sessions/{first}/qr"
+    start = datetime(2030, 1, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr("app.main.now", lambda: start + timedelta(seconds=29))
+    display = client.get(path)
+    assert display.status_code == 200 and display.headers["cache-control"] == "no-store"
+    body = {"qr_payload": display.json()["qr_payload"]}
+    assert datetime.fromisoformat(display.json()["expires_at"]) == start + timedelta(seconds=30)
+    assert client.get(path).json() == display.json()
+    assert client.get(path, headers=other_headers).status_code == 404
+    assert client.get(path, headers=teaching["student"]).status_code == 403
+    client.headers.pop("Authorization")
+    assert client.get(path).status_code == 401
+    path_student = f"student/sessions/{first}/check-in"
+    original = body["qr_payload"]
+    changed = original[:-1] + ("1" if original[-1] == "0" else "0")
+    assert client.post(path_student, headers=teaching["student"], json={"qr_payload": changed}).status_code == 422
+    for target in (second, first):
+        if target == first:
+            monkeypatch.setattr("app.main.now", lambda: start + timedelta(seconds=30))
+            assert client.get(path, headers=teaching["teacher"]).json()["qr_payload"] != body["qr_payload"]
+        reply = client.post(f"student/sessions/{target}/check-in", headers=teaching["student"], json=body)
+        assert reply.status_code == 422 and body["qr_payload"] not in reply.text
+    assert client.post(path_student, headers=teaching["student"], json={"qr_payload": "invalid"}).json() == {
+        "detail": "Invalid check-in request"}
+    with database() as db:
+        assert db.query(AttendanceAttempt).count() == 0
+    assert client.post(f"faculty/sessions/{first}/close", headers=teaching["teacher"]).status_code == 200
+    assert client.get(path, headers=teaching["teacher"]).status_code == 409
+    assert client.post(path_student, headers=teaching["student"], json=body).status_code == 409
+
+
+def test_qr_shared_display_and_single_evidence(client, database, teaching, monkeypatch):
+    other = activated_login(client, teaching["accounts"][1])
+    client.headers.update(teaching["teacher"])
+    session = post(client, "faculty/sessions", teaching["start"])["id"]
+    fixed = datetime.now(timezone.utc)
+    monkeypatch.setattr("app.main.now", lambda: fixed)
+    body = {"qr_payload": client.get(f"faculty/sessions/{session}/qr").json()["qr_payload"]}
+    path = f"student/sessions/{session}/check-in"
+    legacy = client.post(path, headers=teaching["student"]).json()
+    assert "qr_verified_at" not in legacy
+    barrier = Barrier(3)
+
+    def submit(headers):
+        barrier.wait(timeout=10)
+        return client.post(path, headers=headers, json=body)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        responses = list(pool.map(submit, [teaching["student"], other, teaching["student"]]))
+    assert all(r.status_code == 200 for r in responses)
+    first, second, retry = (r.json() for r in responses)
+    assert first == retry == {**legacy, "qr_verified_at": first["qr_verified_at"]}
+    assert second["student_id"] != first["student_id"]
+    assert first["status"] == second["status"] == "PENDING_REVIEW"
+    monkeypatch.setattr("app.main.now", lambda: fixed + timedelta(seconds=30))
+    assert client.post(path, headers=other, json=body).status_code == 422
+    next_body = {"qr_payload": client.get(f"faculty/sessions/{session}/qr").json()["qr_payload"]}
+    assert client.post(path, headers=other, json=next_body).json() == second
+    with database() as db:
+        attempts = db.query(AttendanceAttempt).all()
+        assert len(attempts) == 2 and all(a.qr_verified_at == fixed for a in attempts)
+
+
+def test_qr_upgrade_preserves_existing_pending_attempt(client, database, teaching):
+    client.headers.update(teaching["teacher"])
+    sid = post(client, "faculty/sessions", teaching["start"])["id"]
+    with database() as db:
+        env = dict(os.environ, DATABASE_URL=db.get_bind().url.render_as_string(hide_password=False))
+        student = db.query(Student.id).filter_by(enrollment_number=ROWS[0][0]).scalar()
+    subprocess.run([sys.executable, "-m", "alembic", "downgrade", "0006_attendance_attempts"],
+                   cwd=BACKEND, env=env, check=True)
+    with database.begin() as db:
+        db.execute(text("INSERT INTO attendance_attempts (session_id, student_id, attempted_at, status) "
+                        "VALUES (:sid, :student, CURRENT_TIMESTAMP, 'PENDING_REVIEW')"),
+                   {"sid": sid, "student": student})
+    subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=BACKEND, env=env, check=True)
+    receipt = client.post(f"student/sessions/{sid}/check-in", headers=teaching["student"]).json()
+    assert receipt["status"] == "PENDING_REVIEW" and "qr_verified_at" not in receipt

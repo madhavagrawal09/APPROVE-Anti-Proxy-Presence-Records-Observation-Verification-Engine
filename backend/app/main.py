@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.core import settings,hash_password,verify_password,new_refresh_token,hash_token,access_token,decode_access
 from app.db import *
+from app.session_qr import display_payload
 from app.rate_limits import consume
 from app.roster import parse_roster,validate_roster
 
@@ -28,6 +29,8 @@ def roles(db,user_id): return [r[0] for r in db.query(Role.name).join(UserRole).
 async def validation_error(request: Request, exc: RequestValidationError):
     if request.url.path.startswith(cfg.api_v1_prefix + "/auth/"):
         return JSONResponse({"detail": "Invalid authentication request"}, status_code=422)
+    if request.url.path.endswith("/check-in"):
+        return JSONResponse({"detail": "Invalid check-in request"}, status_code=422)
     return await request_validation_exception_handler(request, exc)
 
 
@@ -403,7 +406,19 @@ def lock_session(db: Session, session_id: int):
     return db.get(AttendanceSession, session_id, with_for_update=True, populate_existing=True)
 
 
+@app.get(cfg.api_v1_prefix + "/faculty/sessions/{session_id}/qr")
+def session_qr(response: Response, session: AttendanceSession = Depends(owned_session),
+               db: Session = Depends(get_db)):
+    session = lock_session(db, session.id)
+    if session.closed_at is not None:
+        raise HTTPException(409, "Session is closed")
+    payload, expires_at = display_payload(session.id, now())
+    response.headers["Cache-Control"] = "no-store"
+    return {"qr_payload": payload, "expires_at": expires_at}
+
+
 class CheckInInput(BaseModel):
+    qr_payload: str | None = Field(default=None, pattern=r"^qr1\.[0-9a-f]{64}$", max_length=68)
     model_config = ConfigDict(extra="forbid")
 
 
@@ -418,19 +433,32 @@ def check_in(session_id: int, request: Request, data: CheckInInput | None = None
                            .where(Student.user_id == user.id, SessionParticipant.session_id == session_id))
     if student_id is None:
         raise HTTPException(404, "Session not found")
+    proof = data.qr_payload if data else None
+    if proof is not None:
+        consume(db, 60, [("qr_submit", str(user.id), 30)])
     session = lock_session(db, session_id)
     if session.closed_at is not None:
         raise HTTPException(409, "Session is closed")
+    checked_at = now()
+    if proof is not None:
+        expected, _ = display_payload(session.id, checked_at)
+        if not secrets.compare_digest(expected, proof):
+            raise HTTPException(422, "Invalid or expired session QR")
     attempt = db.get(AttendanceAttempt, (session_id, student_id))
     if attempt is None:
-        attempt = AttendanceAttempt(session_id=session_id, student_id=student_id)
+        attempt = AttendanceAttempt(session_id=session_id, student_id=student_id, attempted_at=checked_at)
         db.add(attempt)
         db.flush()
+    if proof is not None and attempt.qr_verified_at is None:
+        attempt.qr_verified_at = checked_at
     attempted_at = attempt.attempted_at
     if attempted_at.tzinfo is None:  # SQLite stores UTC without the offset.
         attempted_at = attempted_at.replace(tzinfo=timezone.utc)
     result = {"session_id": session_id, "student_id": student_id,
               "status": attempt.status, "attempted_at": attempted_at}
+    if attempt.qr_verified_at is not None:
+        verified = attempt.qr_verified_at
+        result["qr_verified_at"] = verified if verified.tzinfo else verified.replace(tzinfo=timezone.utc)
     db.commit()
     return result
 
