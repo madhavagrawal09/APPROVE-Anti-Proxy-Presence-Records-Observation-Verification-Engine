@@ -356,6 +356,7 @@ def test_check_in_requires_frozen_eligibility(client, teaching, database):
                           headers={"Authorization": "Bearer " + anchor["credential"]}).json()
     assert client.post(f"student/sessions/{session_id}/check-in", headers=teaching["student"],
                        json={"ble_payload": display["ble_payload"]}).status_code == 404
+    assert client.post(f"student/sessions/{session_id}/device-challenge", headers=teaching["student"]).status_code == 404
     for target in (session_id, 0):
         assert client.post(f"student/sessions/{target}/check-in", headers=teaching["student"]).status_code == 404
     with database() as db:
@@ -945,3 +946,137 @@ def test_ble_migration_preserves_qr_receipt(client, teaching, database):
     receipt = response.json()
     assert receipt["status"] == "PENDING_REVIEW" and "ble_verified_at" not in receipt
     assert datetime.fromisoformat(receipt["qr_verified_at"]) == verified
+
+
+def synthetic_device():
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    key = ec.generate_private_key(ec.SECP256R1())
+    point = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    return key, {"public_key_hex": point.hex()}
+
+
+def signed_check_in(key, challenge):
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    signature = key.sign(challenge.encode("ascii"), ec.ECDSA(hashes.SHA256()))
+    return {"device_proof": {"challenge": challenge, "signature_hex": signature.hex()}}
+
+
+def test_device_binding_lifecycle(client, database, teaching, monkeypatch):
+    other = activated_login(client, teaching["accounts"][1])
+    key, registration = synthetic_device()
+    replacement, new_registration = synthetic_device()
+    student = teaching["student"]
+    teacher = teaching["teacher"]
+    sid = client.post("faculty/sessions", headers=teacher, json=teaching["start"]).json()["id"]
+    sibling = client.post("faculty/sessions", headers=teacher, json=teaching["start"]).json()["id"]
+    path = f"student/sessions/{sid}"
+    with database() as db:
+        student_id = db.query(Student.id).filter_by(enrollment_number=ROWS[0][0]).scalar()
+    register = f"admin/students/{student_id}/devices"
+    assert client.post(path + "/device-challenge", headers=student).status_code == 409
+    assert client.post(register, json=registration, headers=student).status_code == 403
+    assert client.post(register, json={"public_key_hex": "04" + "00"*64}).status_code == 422
+    device = post(client, register, registration)["id"]
+    assert client.post(register, json=new_registration).status_code == 409
+    assert client.post(path + "/device-challenge", headers=teacher).status_code == 403
+    fixed = datetime.now(timezone.utc)
+    monkeypatch.setattr("app.main.now", lambda: fixed)
+    def issue():
+        response = client.post(path + "/device-challenge", headers=student)
+        assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+        return response.json()["challenge"]
+
+    old = issue()
+    current = issue()
+    def submit(body, headers=student):
+        return client.post(path + "/check-in", headers=headers, json=body)
+
+    assert submit(signed_check_in(key, old)).status_code == 422
+    assert submit(signed_check_in(replacement, current)).status_code == 422
+    assert submit(signed_check_in(key, current), other).status_code == 422
+    assert client.post(f"student/sessions/{sibling}/check-in", headers=student,
+                       json=signed_check_in(key, current)).status_code == 422
+    pending = submit(None).json()
+    assert pending["status"] == "PENDING_REVIEW" and "device_verified_at" not in pending
+    monkeypatch.setattr("app.main.now", lambda: fixed + timedelta(seconds=60))
+    assert submit(signed_check_in(key, current)).status_code == 422
+    body = signed_check_in(key, issue())
+    barrier = Barrier(2)
+    def concurrent(_):
+        barrier.wait(timeout=10)
+        return submit(body)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(concurrent, range(2)))
+    assert sorted(r.status_code for r in responses) == [200, 422]
+    receipt = next(r.json() for r in responses if r.status_code == 200)
+    assert receipt == submit(None).json() == {**pending, "device_verified_at": receipt["device_verified_at"]}
+    outstanding = signed_check_in(key, issue())
+    revoke = f"admin/devices/{device}/revoke"
+    assert client.post(revoke, headers=student).status_code == 403
+    assert client.post(revoke).status_code == client.post(revoke).status_code == 200
+    assert submit(outstanding).status_code == 422
+    assert client.post(register, json=registration).status_code == 409
+    post(client, register, new_registration)
+    new = issue()
+    assert submit(signed_check_in(key, new)).status_code == 422
+    assert submit(signed_check_in(replacement, new)).json() == receipt
+    body = signed_check_in(replacement, issue())
+    assert client.post(f"faculty/sessions/{sid}/close", headers=teacher).status_code == 200
+    assert client.post(path + "/device-challenge", headers=student).status_code == 409
+    assert submit(body).status_code == 409
+    from app.db import DeviceEvidence
+    with database() as db:
+        assert db.query(DeviceEvidence).one().device_id == device
+        assert db.query(AuditLog).filter_by(action="device.register").count() == 2
+        assert db.query(AuditLog).filter_by(action="device.revoke").count() == 1
+
+
+def test_device_migration_preserves_pending_evidence(client, teaching, database):
+    from app.db import BleEvidence, RoomAnchor
+    room = teaching["start"]["room_id"]
+    sid = client.post("faculty/sessions", headers=teaching["teacher"], json=teaching["start"]).json()["id"]
+    with database() as db:
+        env = dict(os.environ, DATABASE_URL=db.get_bind().url.render_as_string(hide_password=False))
+        student = db.query(Student.id).filter_by(enrollment_number=ROWS[0][0]).scalar()
+    subprocess.run([sys.executable, "-m", "alembic", "downgrade", "0008_ble_anchors"], cwd=BACKEND, env=env, check=True)
+    verified = datetime.now(timezone.utc)
+    with database.begin() as db:
+        anchor = RoomAnchor(room_id=room, credential_digest="0"*64)
+        db.add_all([anchor, AttendanceAttempt(session_id=sid, student_id=student, qr_verified_at=verified)])
+        db.flush()
+        db.add(BleEvidence(session_id=sid, student_id=student, anchor_id=anchor.id, verified_at=verified))
+    subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=BACKEND, env=env, check=True)
+    receipt = client.post(f"student/sessions/{sid}/check-in", headers=teaching["student"]).json()
+    assert receipt["status"] == "PENDING_REVIEW" and "device_verified_at" not in receipt
+    assert datetime.fromisoformat(receipt["ble_verified_at"]) == datetime.fromisoformat(receipt["qr_verified_at"]) == verified
+
+
+def test_device_with_qr_and_ble(client, teaching, database, monkeypatch):
+    teacher, student = teaching["teacher"], teaching["student"]
+    room_id = teaching["start"]["room_id"]
+    key, registration = synthetic_device()
+    with database() as db:
+        student_id = db.query(Student.id).filter_by(enrollment_number=ROWS[0][0]).scalar()
+    post(client, f"admin/students/{student_id}/devices", registration)
+    anchor = client.post(f"admin/rooms/{room_id}/anchors").json()
+    sid = client.post("faculty/sessions", headers=teacher, json=teaching["start"]).json()["id"]
+    fixed = datetime.now(timezone.utc)
+    monkeypatch.setattr("app.main.now", lambda: fixed)
+    path = f"student/sessions/{sid}"
+    challenge = client.post(path + "/device-challenge", headers=student).json()["challenge"]
+    qr = client.get(f"faculty/sessions/{sid}/qr", headers=teacher).json()["qr_payload"]
+    ble = client.post(f"anchor/sessions/{sid}/advertisement",
+                      headers={"Authorization": "Bearer " + anchor["credential"]}).json()["ble_payload"]
+    proofs = {"qr_payload": qr, "ble_payload": ble}
+    wrong_key, _ = synthetic_device()
+    check = path + "/check-in"
+    assert client.post(check, headers=student, json=proofs | signed_check_in(wrong_key, challenge)).status_code == 422
+    pending = client.post(check, headers=student).json()
+    assert set(pending) == {"status", "student_id", "session_id", "attempted_at"}
+    response = client.post(check, headers=student, json=proofs | signed_check_in(key, challenge))
+    assert response.status_code == 200
+    receipt = response.json()
+    assert receipt["status"] == "PENDING_REVIEW"
+    assert receipt["device_verified_at"] == receipt["qr_verified_at"] == receipt["ble_verified_at"]

@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKeyConstraint, create_engine, ForeignKey, String, Integer, Boolean, DateTime, JSON, Text, UniqueConstraint
+from sqlalchemy import Index, BigInteger, CheckConstraint, ForeignKeyConstraint, create_engine, ForeignKey, String, Integer, Boolean, DateTime, JSON, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from app.core import settings
 
@@ -201,4 +201,27 @@ class BleEvidence(Base):
     session_id: Mapped[int] = mapped_column(primary_key=True)
     student_id: Mapped[int] = mapped_column(primary_key=True)
     anchor_id: Mapped[int] = mapped_column(ForeignKey("room_anchors.id"))
+    verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class StudentDevice(Base):
+    __tablename__ = "student_devices"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id"))
+    public_key: Mapped[str] = mapped_column(String(130), unique=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    challenge_digest: Mapped[str | None] = mapped_column(String(64))
+    challenge_session_id: Mapped[int | None] = mapped_column(ForeignKey("attendance_sessions.id"))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (Index("uq_student_device_active", "student_id", unique=True,
+                            postgresql_where=revoked_at.is_(None), sqlite_where=revoked_at.is_(None)),)
+
+
+class DeviceEvidence(Base):
+    __tablename__ = "device_evidence"
+    __table_args__ = (ForeignKeyConstraint(
+        ["session_id", "student_id"], ["attendance_attempts.session_id", "attendance_attempts.student_id"]),)
+    session_id: Mapped[int] = mapped_column(primary_key=True)
+    student_id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("student_devices.id"))
     verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

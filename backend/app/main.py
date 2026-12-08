@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.core import settings,hash_password,verify_password,new_refresh_token,hash_token,access_token,decode_access
 from app.db import *
+from app.device import public_key, valid_signature
 from app.ble import advertisement
 from app.session_qr import display_payload
 from app.rate_limits import consume
@@ -30,6 +31,8 @@ def roles(db,user_id): return [r[0] for r in db.query(Role.name).join(UserRole).
 async def validation_error(request: Request, exc: RequestValidationError):
     if request.url.path.startswith(cfg.api_v1_prefix + "/auth/"):
         return JSONResponse({"detail": "Invalid authentication request"}, status_code=422)
+    if request.url.path.endswith("/devices"):
+        return JSONResponse({"detail": "Invalid device registration"}, status_code=422)
     if request.url.path.endswith("/check-in"):
         return JSONResponse({"detail": "Invalid check-in request"}, status_code=422)
     return await request_validation_exception_handler(request, exc)
@@ -482,7 +485,85 @@ def issue_advertisement(session_id: int, response: Response, auth: HTTPAuthoriza
     return {"ble_payload": payload, "expires_at": expires}
 
 
+class DeviceRegistration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    public_key_hex: str = Field(pattern=r"^04[0-9a-f]{128}$", max_length=130)
+
+
+@app.post(cfg.api_v1_prefix + "/admin/students/{student_id}/devices")
+def register_device(student_id: int, data: DeviceRegistration, actor: User = Depends(admin), db: Session = Depends(get_db)):
+    consume(db, 60, [("device_register", str(actor.id), 30)])
+    if not db.get(Student, student_id):
+        raise HTTPException(404, "Student not found")
+    try:
+        public_key(data.public_key_hex)
+    except ValueError:
+        raise HTTPException(422, "Invalid P-256 public key") from None
+    device = StudentDevice(student_id=student_id, public_key=data.public_key_hex)
+    db.add(device)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Device registration conflicts with an existing registration") from None
+    db.add(AuditLog(actor_user_id=actor.id, action="device.register", entity_type="student_device", entity_id=str(device.id)))
+    db.commit()
+    return {"id": device.id, "student_id": student_id}
+
+
+@app.post(cfg.api_v1_prefix + "/admin/devices/{device_id}/revoke")
+def revoke_device(device_id: int, actor: User = Depends(admin), db: Session = Depends(get_db)):
+    consume(db, 60, [("device_revoke", str(actor.id), 30)])
+    changed = db.execute(update(StudentDevice).where(StudentDevice.id == device_id, StudentDevice.revoked_at.is_(None))
+                         .values(revoked_at=now(), challenge_digest=None, expires_at=None, challenge_session_id=None))
+    if changed.rowcount:
+        db.add(AuditLog(actor_user_id=actor.id, action="device.revoke", entity_type="student_device", entity_id=str(device_id)))
+    elif not db.get(StudentDevice, device_id):
+        raise HTTPException(404, "Device not found")
+    db.commit()
+    return {"id": device_id, "revoked": True}
+
+
+def eligible_student(session_id, user, db):
+    if "student" not in roles(db, user.id):
+        raise HTTPException(403, "Student role required")
+    student_id = db.scalar(select(Student.id).join(SessionParticipant)
+                           .where(Student.user_id == user.id, SessionParticipant.session_id == session_id))
+    if student_id is None:
+        raise HTTPException(404, "Session not found")
+    return student_id
+
+
+def active_device(db, student_id):
+    return db.scalar(select(StudentDevice).where(StudentDevice.student_id == student_id,
+                     StudentDevice.revoked_at.is_(None)).with_for_update())
+
+
+@app.post(cfg.api_v1_prefix + "/student/sessions/{session_id}/device-challenge")
+def device_challenge(session_id: int, response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    student_id = eligible_student(session_id, user, db)
+    consume(db, 60, [("device_challenge", str(user.id), 30)])
+    if lock_session(db, session_id).closed_at is not None:
+        raise HTTPException(409, "Session is closed")
+    device = active_device(db, student_id)
+    if device is None:
+        raise HTTPException(409, "No active device registration")
+    challenge = f"approve:check-in:v1:{session_id}:{device.id}:{secrets.token_hex(32)}"
+    expires = now() + timedelta(seconds=60)
+    device.challenge_session_id, device.challenge_digest, device.expires_at = session_id, hash_token(challenge), expires
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return {"challenge": challenge, "expires_at": expires}
+
+
+class DeviceProof(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    challenge: str = Field(pattern=r"^approve:check-in:v1:[0-9]+:[0-9]+:[0-9a-f]{64}$", max_length=150)
+    signature_hex: str = Field(pattern=r"^[0-9a-f]+$", min_length=16, max_length=144)
+
+
 class CheckInInput(BaseModel):
+    device_proof: DeviceProof | None = None
     ble_payload: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$", max_length=32)
     qr_payload: str | None = Field(default=None, pattern=r"^qr1\.[0-9a-f]{64}$", max_length=68)
     model_config = ConfigDict(extra="forbid")
@@ -491,14 +572,10 @@ class CheckInInput(BaseModel):
 @app.post(cfg.api_v1_prefix + "/student/sessions/{session_id}/check-in")
 def check_in(session_id: int, request: Request, data: CheckInInput | None = None,
              user: User = Depends(current_user), db: Session = Depends(get_db)):
-    if "student" not in roles(db, user.id):
-        raise HTTPException(403, "Student role required")
+    student_id = eligible_student(session_id, user, db)
     if request.query_params:
         raise HTTPException(422, "Check-in takes no query parameters")
-    student_id = db.scalar(select(Student.id).join(SessionParticipant)
-                           .where(Student.user_id == user.id, SessionParticipant.session_id == session_id))
-    if student_id is None:
-        raise HTTPException(404, "Session not found")
+    device_proof = data.device_proof if data else None
     proof = data.qr_payload if data else None
     ble = data.ble_payload if data else None
     quotas = []
@@ -506,6 +583,8 @@ def check_in(session_id: int, request: Request, data: CheckInInput | None = None
         quotas.append(("qr_submit", str(user.id), 30))
     if ble is not None:
         quotas.append(("ble_submit", str(user.id), 30))
+    if device_proof:
+        quotas.append(("device_submit", str(user.id), 30))
     if quotas:
         consume(db, 60, quotas)
     session = lock_session(db, session_id)
@@ -515,6 +594,7 @@ def check_in(session_id: int, request: Request, data: CheckInInput | None = None
         anchor = db.scalar(select(RoomAnchor).where(
             RoomAnchor.payload_digest == hash_token(ble), RoomAnchor.session_id == session_id,
             RoomAnchor.room_id == session.room_id, RoomAnchor.revoked_at.is_(None)).with_for_update())
+    device = active_device(db, student_id) if device_proof else None
     checked_at = now()
     if ble is not None:
         if anchor is None:
@@ -534,6 +614,23 @@ def check_in(session_id: int, request: Request, data: CheckInInput | None = None
         attempt = AttendanceAttempt(session_id=session_id, student_id=student_id, attempted_at=checked_at)
         db.add(attempt)
         db.flush()
+    device_evidence = db.get(DeviceEvidence, (session_id, student_id))
+    if device_proof:
+        expires = device.expires_at if device else None
+        if expires and expires.tzinfo is None:
+            expires = expires.replace(tzinfo=timezone.utc)
+        if not (device and device.challenge_session_id == session_id and expires
+                and expires - timedelta(seconds=60) <= checked_at < expires
+                and device.challenge_digest == hash_token(device_proof.challenge)
+                and valid_signature(device.public_key, device_proof.challenge, device_proof.signature_hex)):
+            # Retain an eligible open-session attempt for review without recording any new evidence.
+            db.commit()
+            raise HTTPException(422, "Device proof unavailable or invalid; attempt pending review")
+        device.challenge_digest = device.challenge_session_id = device.expires_at = None
+        if device_evidence is None:
+            device_evidence = DeviceEvidence(session_id=session_id, student_id=student_id,
+                                             device_id=device.id, verified_at=checked_at)
+            db.add(device_evidence)
     if proof is not None and attempt.qr_verified_at is None:
         attempt.qr_verified_at = checked_at
     evidence = db.get(BleEvidence, (session_id, student_id))
@@ -545,6 +642,9 @@ def check_in(session_id: int, request: Request, data: CheckInInput | None = None
         attempted_at = attempted_at.replace(tzinfo=timezone.utc)
     result = {"session_id": session_id, "student_id": student_id,
               "status": attempt.status, "attempted_at": attempted_at}
+    if device_evidence:
+        verified = device_evidence.verified_at
+        result["device_verified_at"] = verified if verified.tzinfo else verified.replace(tzinfo=timezone.utc)
     if evidence:
         verified = evidence.verified_at
         result["ble_verified_at"] = verified if verified.tzinfo else verified.replace(tzinfo=timezone.utc)
