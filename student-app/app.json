@@ -1,0 +1,12 @@
+{
+  "expo": {
+    "name": "APPROVE Student",
+    "slug": "approve-student",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "ios": { "bundleIdentifier": "org.approve.student" },
+    "android": { "package": "org.approve.student", "blockedPermissions": ["android.permission.RECORD_AUDIO"] },
+    "plugins": [["expo-camera", { "cameraPermission": "Scan the classroom QR code to check in.", "recordAudioAndroid": false }]]
+  }
+}

@@ -71,7 +71,7 @@ An authenticated student can POST to `/api/v1/student/sessions/{session_id}/chec
 
 ### Rotating classroom QR
 
-The assigned faculty account can GET `/api/v1/faculty/sessions/{session_id}/qr` while the session is open. Render the returned opaque `qr_payload` as the QR and refresh at the UTC `expires_at` boundary. The response uses `Cache-Control: no-store`. Send the payload only in a JSON body on the existing student check-in endpoint, e.g. `{"qr_payload":"<scanned value>"}`. Use TLS and exclude bodies from telemetry.
+The assigned faculty account can GET `/api/v1/faculty/sessions/{session_id}/qr` while the session is open. Render the returned `scan_payload` (session ID and opaque proof) as the classroom QR and refresh at the UTC `expires_at` boundary. The response uses `Cache-Control: no-store`. Send the payload only in a JSON body on the existing student check-in endpoint, e.g. `{"qr_payload":"<scanned value>"}`. Use TLS and exclude bodies from telemetry.
 
 Each 30-second UTC window has one deterministic display value per session across workers. The service uses HMAC-SHA256 with a versioned, purpose-specific key derived from the server JWT signing secret, authenticating the session ID and window number. Only the current window is accepted, with no grace period. Synchronize server clocks. Rotating the shared signing secret invalidates outstanding displays and existing login tokens. The display contains no identifiers or personal data.
 

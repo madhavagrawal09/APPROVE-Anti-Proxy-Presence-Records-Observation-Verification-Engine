@@ -774,6 +774,7 @@ def test_qr_rotation_authorization_and_scope(client, database, teaching, monkeyp
     display = client.get(path)
     assert display.status_code == 200 and display.headers["cache-control"] == "no-store"
     body = {"qr_payload": display.json()["qr_payload"]}
+    assert display.json()["scan_payload"] == f"approve:check-in:v1:{first}:{body['qr_payload']}"
     assert datetime.fromisoformat(display.json()["expires_at"]) == start + timedelta(seconds=30)
     assert client.get(path).json() == display.json()
     assert client.get(path, headers=other_headers).status_code == 404

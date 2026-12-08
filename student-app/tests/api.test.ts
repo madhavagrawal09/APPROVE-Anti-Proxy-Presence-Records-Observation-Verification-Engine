@@ -1,0 +1,41 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseScan, studentApi, validSession, SignInRequired } from '../src/api.ts';
+
+const proof = 'qr1.' + 'a'.repeat(64);
+const auth = { username: 'synthetic', access: 'synthetic-access' };
+const api = studentApi('http://127.0.0.1:8765/api/v1');
+test('scan format supports faculty envelope and existing raw classroom QR', () => {
+  assert.deepEqual(parseScan('approve:check-in:v1:12:' + proof), { session: '12', proof });
+  assert.deepEqual(parseScan(proof), { session: null, proof });
+  for (const data of ['https://example.invalid/', proof + '\n', 'approve:check-in:v1:0:' + proof]) assert.equal(parseScan(data), null);
+  assert.equal(validSession('2147483648'), false);
+});
+test('a pending receipt requires the matching session and server QR evidence', async t => {
+  let reply: object = { session_id: 12, status: 'PENDING_REVIEW', attempted_at: '2026-01-01T10:00:00Z', qr_verified_at: '2026-01-01T10:00:01Z' };
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, 'http://127.0.0.1:8765/api/v1/student/sessions/12/check-in');
+    assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer synthetic-access');
+    assert.deepEqual(JSON.parse(String(init.body)), { qr_payload: proof }); return Response.json(reply);
+  });
+  assert.equal((await api.checkIn(auth, '12', proof)).kind, 'pending');
+  reply = { session_id: 12, status: 'PENDING_REVIEW' };
+  await assert.rejects(api.checkIn(auth, '12', proof));
+});
+test('expired QR, closed session and expired authentication are distinct', async t => {
+  let status = 422;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ detail: 'Invalid or expired session QR; attempt pending review' }, { status }));
+  assert.equal((await api.checkIn(auth, '12', proof)).kind, 'rescan');
+  status = 409; assert.equal((await api.checkIn(auth, '12', proof)).kind, 'unavailable');
+  status = 401; await assert.rejects(api.checkIn(auth, '12', proof), SignInRequired);
+});
+test('student sign-in confirms role through the API and releases a nonstudent refresh session', async t => {
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const path = new URL(url).pathname; calls.push(path);
+    return Response.json(path.endsWith('/login') ? { access_token: 'synthetic', refresh_token: 'synthetic-refresh' }
+      : path.endsWith('/me') ? { roles: ['faculty'], username: 'faculty-fixture' } : {});
+  });
+  await assert.rejects(api.signIn('faculty-fixture', 'fixture'), /student account/i);
+  assert.deepEqual(calls, ['/api/v1/auth/login', '/api/v1/auth/me', '/api/v1/auth/logout']);
+});

@@ -419,7 +419,8 @@ def session_qr(response: Response, session: AttendanceSession = Depends(owned_se
         raise HTTPException(409, "Session is closed")
     payload, expires_at = display_payload(session.id, now())
     response.headers["Cache-Control"] = "no-store"
-    return {"qr_payload": payload, "expires_at": expires_at}
+    return {"qr_payload": payload, "expires_at": expires_at,
+            "scan_payload": f"approve:check-in:v1:{session.id}:{payload}"}
 
 
 @app.post(cfg.api_v1_prefix + "/admin/rooms/{room_id}/anchors")
