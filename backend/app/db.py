@@ -225,3 +225,18 @@ class DeviceEvidence(Base):
     student_id: Mapped[int] = mapped_column(primary_key=True)
     device_id: Mapped[int] = mapped_column(ForeignKey("student_devices.id"))
     verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AttendanceOutcome(Base):
+    __tablename__ = "attendance_outcomes"
+    __table_args__ = (
+        ForeignKeyConstraint(["session_id", "student_id"], ["session_participants.session_id", "session_participants.student_id"]),
+        CheckConstraint("status IN ('PENDING_REVIEW', 'ABSENT', 'PRESENT')"),
+    )
+    session_id: Mapped[int] = mapped_column(primary_key=True)
+    student_id: Mapped[int] = mapped_column(primary_key=True)
+    status: Mapped[str] = mapped_column(String(20))
+    version: Mapped[int] = mapped_column()
+    reviewer_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    reason: Mapped[str | None] = mapped_column(String(500))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

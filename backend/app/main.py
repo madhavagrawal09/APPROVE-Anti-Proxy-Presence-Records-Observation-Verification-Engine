@@ -1,4 +1,5 @@
 from datetime import datetime,timedelta,timezone
+import json
 import secrets
 import jwt
 from fastapi import FastAPI,Request,Depends,HTTPException,UploadFile,File
@@ -10,8 +11,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer,HTTPAuthorizationCredentials
 from pydantic import BaseModel,Field
 from pydantic import ConfigDict, StringConstraints
-from typing import Annotated
-from sqlalchemy import insert, literal, select, update
+from typing import Annotated, Literal
+from sqlalchemy import case, insert, literal, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.core import settings,hash_password,verify_password,new_refresh_token,hash_token,access_token,decode_access
@@ -569,8 +570,22 @@ class CheckInInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class UnreadableCheckInProof(BaseModel):
+    # Recognized evidence fields that failed strict parsing still identify an attempt.
+    model_config = ConfigDict(extra="forbid")
+    device_proof: object = None
+    ble_payload: object = None
+    qr_payload: object = None
+
+
+def retain_failed_attempt(db: Session, detail: str):
+    # Called under the session lock, before writing any evidence.
+    db.commit()
+    raise HTTPException(422, detail + "; attempt pending review")
+
+
 @app.post(cfg.api_v1_prefix + "/student/sessions/{session_id}/check-in")
-def check_in(session_id: int, request: Request, data: CheckInInput | None = None,
+def check_in(session_id: int, request: Request, data: CheckInInput | UnreadableCheckInProof | None = None,
              user: User = Depends(current_user), db: Session = Depends(get_db)):
     student_id = eligible_student(session_id, user, db)
     if request.query_params:
@@ -583,13 +598,30 @@ def check_in(session_id: int, request: Request, data: CheckInInput | None = None
         quotas.append(("qr_submit", str(user.id), 30))
     if ble is not None:
         quotas.append(("ble_submit", str(user.id), 30))
-    if device_proof:
+    if device_proof is not None:
         quotas.append(("device_submit", str(user.id), 30))
+    quota_error = None
     if quotas:
-        consume(db, 60, quotas)
+        try:
+            consume(db, 60, quotas)
+        except HTTPException as exc:
+            if exc.status_code != 429:
+                raise
+            quota_error = exc
     session = lock_session(db, session_id)
     if session.closed_at is not None:
         raise HTTPException(409, "Session is closed")
+    checked_at = now()
+    attempt = db.get(AttendanceAttempt, (session_id, student_id))
+    if attempt is None:
+        attempt = AttendanceAttempt(session_id=session_id, student_id=student_id, attempted_at=checked_at)
+        db.add(attempt)
+        db.flush()
+    if quota_error:
+        db.commit()
+        raise quota_error
+    if isinstance(data, UnreadableCheckInProof):
+        retain_failed_attempt(db, "Invalid check-in request")
     if ble is not None:
         anchor = db.scalar(select(RoomAnchor).where(
             RoomAnchor.payload_digest == hash_token(ble), RoomAnchor.session_id == session_id,
@@ -598,22 +630,17 @@ def check_in(session_id: int, request: Request, data: CheckInInput | None = None
     checked_at = now()
     if ble is not None:
         if anchor is None:
-            raise HTTPException(422, "Invalid or expired room advertisement")
+            retain_failed_attempt(db, "Invalid or expired room advertisement")
         # Compare in UTC; SQLite returns offset-naive values stored as UTC.
         issued, expires = anchor.last_issued_at, anchor.expires_at
         if issued.tzinfo is None:
             issued, expires = issued.replace(tzinfo=timezone.utc), expires.replace(tzinfo=timezone.utc)
         if not issued <= checked_at < expires:
-            raise HTTPException(422, "Invalid or expired room advertisement")
+            retain_failed_attempt(db, "Invalid or expired room advertisement")
     if proof is not None:
         expected, _ = display_payload(session.id, checked_at)
         if not secrets.compare_digest(expected, proof):
-            raise HTTPException(422, "Invalid or expired session QR")
-    attempt = db.get(AttendanceAttempt, (session_id, student_id))
-    if attempt is None:
-        attempt = AttendanceAttempt(session_id=session_id, student_id=student_id, attempted_at=checked_at)
-        db.add(attempt)
-        db.flush()
+            retain_failed_attempt(db, "Invalid or expired session QR")
     device_evidence = db.get(DeviceEvidence, (session_id, student_id))
     if device_proof:
         expires = device.expires_at if device else None
@@ -623,9 +650,7 @@ def check_in(session_id: int, request: Request, data: CheckInInput | None = None
                 and expires - timedelta(seconds=60) <= checked_at < expires
                 and device.challenge_digest == hash_token(device_proof.challenge)
                 and valid_signature(device.public_key, device_proof.challenge, device_proof.signature_hex)):
-            # Retain an eligible open-session attempt for review without recording any new evidence.
-            db.commit()
-            raise HTTPException(422, "Device proof unavailable or invalid; attempt pending review")
+            retain_failed_attempt(db, "Device proof unavailable or invalid")
         device.challenge_digest = device.challenge_session_id = device.expires_at = None
         if device_evidence is None:
             device_evidence = DeviceEvidence(session_id=session_id, student_id=student_id,
@@ -661,8 +686,86 @@ def close_session(session: AttendanceSession = Depends(owned_session), profile: 
     session = lock_session(db, session.id)
     if session.closed_at is None:
         session.closed_at = now()
+        participant = SessionParticipant
+        attempted = select(AttendanceAttempt.student_id).where(
+            AttendanceAttempt.session_id == participant.session_id,
+            AttendanceAttempt.student_id == participant.student_id).exists()
+        classified = select(AttendanceOutcome.student_id).where(
+            AttendanceOutcome.session_id == participant.session_id,
+            AttendanceOutcome.student_id == participant.student_id).exists()
+        rows = select(participant.session_id, participant.student_id,
+                      case((attempted, "PENDING_REVIEW"), else_="ABSENT"), literal(0)).where(
+                          participant.session_id == session.id, ~classified)
+        db.execute(insert(AttendanceOutcome).from_select(["session_id", "student_id", "status", "version"], rows))
         db.add(AuditLog(actor_user_id=profile.user_id, action="session.close", entity_type="attendance_session",
                         entity_id=str(session.id)))
     db.commit()
     db.refresh(session)
     return {"id": session.id, "closed_at": session.closed_at}
+
+
+class ReviewDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["PRESENT", "ABSENT"]
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    expected_version: int = Field(ge=0)
+
+
+def review_time(value: datetime | None):
+    # SQLite returns offset-naive values stored as UTC.
+    return value.replace(tzinfo=timezone.utc) if value is not None and value.tzinfo is None else value
+
+
+def decision_record(outcome: AttendanceOutcome):
+    return {"student_id": outcome.student_id, "status": outcome.status, "version": outcome.version,
+            "reviewer_user_id": outcome.reviewer_user_id, "reason": outcome.reason, "reviewed_at": review_time(outcome.reviewed_at)}
+
+
+@app.get(cfg.api_v1_prefix + "/faculty/sessions/{session_id}/review")
+def review_roster(session: AttendanceSession = Depends(owned_session), db: Session = Depends(get_db)):
+    if session.closed_at is None:
+        raise HTTPException(409, "Close the session before review")
+    # Composite joins keep every piece of evidence scoped to this session and participant.
+    def matches(model):
+        return (model.session_id == AttendanceOutcome.session_id) & (model.student_id == AttendanceOutcome.student_id)
+
+    rows = db.execute(select(AttendanceOutcome, Student.enrollment_number, Student.full_name,
+                             AttendanceAttempt.attempted_at, AttendanceAttempt.qr_verified_at,
+                             BleEvidence.verified_at, DeviceEvidence.verified_at)
+                      .join(Student, Student.id == AttendanceOutcome.student_id)
+                      .outerjoin(AttendanceAttempt, matches(AttendanceAttempt))
+                      .outerjoin(BleEvidence, matches(BleEvidence)).outerjoin(DeviceEvidence, matches(DeviceEvidence))
+                      .where(AttendanceOutcome.session_id == session.id).order_by(AttendanceOutcome.student_id))
+    return [{**decision_record(outcome), "enrollment_number": number, "full_name": name,
+             "attempted_at": review_time(attempted), "qr_verified_at": review_time(qr),
+             "ble_verified_at": review_time(ble), "device_verified_at": review_time(device)}
+            for outcome, number, name, attempted, qr, ble, device in rows]
+
+
+@app.post(cfg.api_v1_prefix + "/faculty/sessions/{session_id}/review/{student_id}")
+def review_attendance(student_id: int, data: ReviewDecision, session: AttendanceSession = Depends(owned_session),
+                      profile: Faculty = Depends(faculty_profile), db: Session = Depends(get_db)):
+    session = lock_session(db, session.id)
+    if session.closed_at is None:
+        raise HTTPException(409, "Close the session before review")
+    outcome = db.get(AttendanceOutcome, (session.id, student_id))
+    if outcome is None:
+        raise HTTPException(404, "Participant not found")
+    if outcome.version != data.expected_version:
+        if (outcome.version == data.expected_version + 1 and outcome.status == data.status
+                and outcome.reason == data.reason and outcome.reviewer_user_id == profile.user_id):
+            return decision_record(outcome)
+        raise HTTPException(409, "Decision changed; reload the review roster")
+    if outcome.status == data.status:
+        raise HTTPException(409, "Attendance already has that status")
+    previous = outcome.status
+    outcome.status, outcome.reason = data.status, data.reason
+    outcome.reviewer_user_id, outcome.reviewed_at = profile.user_id, now()
+    outcome.version += 1
+    db.add(AuditLog(actor_user_id=profile.user_id, action="attendance.review", entity_type="attendance_outcome",
+                    entity_id=f"{session.id}:{student_id}", created_at=outcome.reviewed_at,
+                    details=json.dumps({"session_id": session.id, "student_id": student_id, "previous": previous,
+                                        "status": outcome.status, "reason": outcome.reason, "version": outcome.version})))
+    receipt = decision_record(outcome)
+    db.commit()
+    return receipt
