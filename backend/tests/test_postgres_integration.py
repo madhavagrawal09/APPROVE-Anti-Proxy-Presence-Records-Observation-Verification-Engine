@@ -299,6 +299,29 @@ def test_session_role_and_assignment_scope(client, database, teaching):
         assert db.query(AttendanceSession).one().closed_at is None
 
 
+def test_faculty_workspace_lists_only_own_open_classes(client, teaching):
+    path = "faculty/workspace"
+    other = post(client, "admin/faculty", {"username": "alternate", "employee_code": "T2", "full_name": "Other"})
+    other_token = activated_login(client, other)
+    assert client.get(path).status_code == 403
+    assert client.get(path, headers=teaching["student"]).status_code == 403
+    client.headers.update(teaching["teacher"])
+    start = teaching["start"]
+    opened = post(client, "faculty/sessions", start)
+    response = client.get(path)
+    assert response.headers["Cache-Control"] == "no-store"
+    data = response.json()
+    assert data["assignments"] == [{"id": start["assignment_id"], "code": "TEST", "subject": "Test subject",
+                                    "section": "Test Section", "semester": 1}]
+    assert data["rooms"] == [{"id": start["room_id"], "name": "Test room", "building": None}]
+    assert data["sessions"] == [{"id": opened["id"], **start}]
+    assert client.get(path, headers=other_token).json() == {"assignments": [], "rooms": data["rooms"], "sessions": []}
+    assert client.post(f"faculty/sessions/{opened['id']}/close").status_code == 200
+    assert client.get(path).json()["sessions"] == []
+    client.headers.pop("Authorization")
+    assert client.get(path).status_code == 401
+
+
 def test_pending_check_in_and_retries(client, database, teaching):
     opened = client.post("faculty/sessions", json=teaching["start"], headers=teaching["teacher"]).json()
     path = f"student/sessions/{opened['id']}/check-in"
@@ -775,6 +798,7 @@ def test_qr_rotation_authorization_and_scope(client, database, teaching, monkeyp
     assert display.status_code == 200 and display.headers["cache-control"] == "no-store"
     body = {"qr_payload": display.json()["qr_payload"]}
     assert display.json()["scan_payload"] == f"approve:check-in:v1:{first}:{body['qr_payload']}"
+    assert datetime.fromisoformat(display.json()["issued_at"]) == start + timedelta(seconds=29)
     assert datetime.fromisoformat(display.json()["expires_at"]) == start + timedelta(seconds=30)
     assert client.get(path).json() == display.json()
     assert client.get(path, headers=other_headers).status_code == 404

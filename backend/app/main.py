@@ -363,6 +363,24 @@ def my_assignments(profile: Faculty = Depends(faculty_profile), db: Session = De
     return [{"id": row.id, "section_id": row.section_id, "subject_id": row.subject_id} for row in assignments]
 
 
+@app.get(cfg.api_v1_prefix + "/faculty/workspace")
+def faculty_workspace(response: Response, profile: Faculty = Depends(faculty_profile), db: Session = Depends(get_db)):
+    assignments = (select(TeachingAssignment.id, Subject.code, Subject.name.label("subject"),
+                          Section.name.label("section"), Semester.number.label("semester"))
+                   .join(Subject, Subject.id == TeachingAssignment.subject_id)
+                   .join(Section, Section.id == TeachingAssignment.section_id)
+                   .join(Semester, Semester.id == Section.semester_id)
+                   .where(TeachingAssignment.faculty_id == profile.id).order_by(Subject.code, Section.name))
+    rooms = select(Room.id, Room.name, Room.building).order_by(Room.name)
+    sessions = (select(AttendanceSession.id, AttendanceSession.topic, AttendanceSession.assignment_id,
+                       AttendanceSession.room_id).join(TeachingAssignment)
+                .where(TeachingAssignment.faculty_id == profile.id, AttendanceSession.closed_at.is_(None))
+                .order_by(AttendanceSession.id.desc()))
+    response.headers["Cache-Control"] = "no-store"
+    return {key: db.execute(query).mappings().all() for key, query in
+            (("assignments", assignments), ("rooms", rooms), ("sessions", sessions))}
+
+
 @app.post(cfg.api_v1_prefix + "/faculty/sessions")
 def start_session(data: SessionStart, profile: Faculty = Depends(faculty_profile), db: Session = Depends(get_db)):
     assignment = db.query(TeachingAssignment).filter_by(id=data.assignment_id, faculty_id=profile.id).first()
@@ -417,9 +435,10 @@ def session_qr(response: Response, session: AttendanceSession = Depends(owned_se
     session = lock_session(db, session.id)
     if session.closed_at is not None:
         raise HTTPException(409, "Session is closed")
-    payload, expires_at = display_payload(session.id, now())
+    issued_at = now()
+    payload, expires_at = display_payload(session.id, issued_at)
     response.headers["Cache-Control"] = "no-store"
-    return {"qr_payload": payload, "expires_at": expires_at,
+    return {"qr_payload": payload, "issued_at": issued_at, "expires_at": expires_at,
             "scan_payload": f"approve:check-in:v1:{session.id}:{payload}"}
 
 
