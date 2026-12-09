@@ -374,11 +374,13 @@ def faculty_workspace(response: Response, profile: Faculty = Depends(faculty_pro
     rooms = select(Room.id, Room.name, Room.building).order_by(Room.name)
     sessions = (select(AttendanceSession.id, AttendanceSession.topic, AttendanceSession.assignment_id,
                        AttendanceSession.room_id).join(TeachingAssignment)
-                .where(TeachingAssignment.faculty_id == profile.id, AttendanceSession.closed_at.is_(None))
-                .order_by(AttendanceSession.id.desc()))
+                .where(TeachingAssignment.faculty_id == profile.id))
+    open_sessions = sessions.where(AttendanceSession.closed_at.is_(None)).order_by(AttendanceSession.id.desc())
+    recent = (sessions.add_columns(AttendanceSession.closed_at).where(AttendanceSession.closed_at.is_not(None))
+              .order_by(AttendanceSession.closed_at.desc(), AttendanceSession.id.desc()).limit(20))
     response.headers["Cache-Control"] = "no-store"
     return {key: db.execute(query).mappings().all() for key, query in
-            (("assignments", assignments), ("rooms", rooms), ("sessions", sessions))}
+            (("assignments", assignments), ("rooms", rooms), ("sessions", open_sessions), ("recent_closed", recent))}
 
 
 @app.post(cfg.api_v1_prefix + "/faculty/sessions")
@@ -742,9 +744,10 @@ def decision_record(outcome: AttendanceOutcome):
 
 
 @app.get(cfg.api_v1_prefix + "/faculty/sessions/{session_id}/review")
-def review_roster(session: AttendanceSession = Depends(owned_session), db: Session = Depends(get_db)):
+def review_roster(response: Response, session: AttendanceSession = Depends(owned_session), db: Session = Depends(get_db)):
     if session.closed_at is None:
         raise HTTPException(409, "Close the session before review")
+    response.headers["Cache-Control"] = "no-store"
     # Composite joins keep every piece of evidence scoped to this session and participant.
     def matches(model):
         return (model.session_id == AttendanceOutcome.session_id) & (model.student_id == AttendanceOutcome.student_id)

@@ -299,7 +299,7 @@ def test_session_role_and_assignment_scope(client, database, teaching):
         assert db.query(AttendanceSession).one().closed_at is None
 
 
-def test_faculty_workspace_lists_only_own_open_classes(client, teaching):
+def test_faculty_workspace_lists_only_own_classes(client, database, teaching):
     path = "faculty/workspace"
     other = post(client, "admin/faculty", {"username": "alternate", "employee_code": "T2", "full_name": "Other"})
     other_token = activated_login(client, other)
@@ -315,9 +315,20 @@ def test_faculty_workspace_lists_only_own_open_classes(client, teaching):
                                     "section": "Test Section", "semester": 1}]
     assert data["rooms"] == [{"id": start["room_id"], "name": "Test room", "building": None}]
     assert data["sessions"] == [{"id": opened["id"], **start}]
-    assert client.get(path, headers=other_token).json() == {"assignments": [], "rooms": data["rooms"], "sessions": []}
-    assert client.post(f"faculty/sessions/{opened['id']}/close").status_code == 200
+    assert data["recent_closed"] == []
+    closed = client.post(f"faculty/sessions/{opened['id']}/close").json()
+    assert client.get(path).json()["recent_closed"] == [{**start, **closed}]
+    assert client.get(path, headers=other_token).json() == {
+        "assignments": [], "rooms": data["rooms"], "sessions": [], "recent_closed": []}
     assert client.get(path).json()["sessions"] == []
+    with database() as db:
+        instant = datetime.now(timezone.utc)
+        additional = [AttendanceSession(**start, closed_at=instant) for _ in range(21)]
+        db.add_all(additional)
+        db.flush()
+        newest = sorted((s.id for s in additional), reverse=True)[:20]
+        db.commit()
+    assert [s["id"] for s in client.get(path).json()["recent_closed"]] == newest
     client.headers.pop("Authorization")
     assert client.get(path).status_code == 401
 

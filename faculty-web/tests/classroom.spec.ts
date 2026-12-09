@@ -12,7 +12,7 @@ test('a failed rotation clears the display and a closed class cannot redisplay i
         });
       case 'faculty/workspace':
         return route.fulfill({
-          json: { assignments: [assignment], rooms: [{ id: 2, name: 'Studio' }], sessions: [] },
+          json: { assignments: [assignment], rooms: [{ id: 2, name: 'Studio' }], sessions: [], recent_closed: [] },
         });
       case 'faculty/sessions':
         expect(route.request().postDataJSON()).toEqual({

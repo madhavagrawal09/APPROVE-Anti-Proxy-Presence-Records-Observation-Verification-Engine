@@ -7,7 +7,12 @@ export type Assignment = {
 };
 export type Room = { id: number; name: string; building: string | null };
 export type ClassSession = { id: number; topic: string; assignment_id: number; room_id: number };
-export type Workspace = { assignments: Assignment[]; rooms: Room[]; sessions: ClassSession[] };
+export type Workspace = {
+  assignments: Assignment[];
+  rooms: Room[];
+  sessions: ClassSession[];
+  recent_closed: (ClassSession & { closed_at: string })[];
+};
 type Tokens = { access_token: string; refresh_token: string; must_change_password: boolean };
 
 export class ApiError extends Error {

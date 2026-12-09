@@ -232,3 +232,42 @@ form > button {
     padding: 24px;
   }
 }
+
+.recent {
+  margin-top: 32px;
+}
+.recent .session {
+  flex-wrap: wrap;
+}
+.record {
+  margin: 16px 0;
+  padding: 24px;
+  overflow-wrap: anywhere;
+}
+.record-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+.record h3 {
+  margin: 0 0 8px;
+}
+.record-head strong {
+  color: #315938;
+}
+.decision {
+  border-left: 3px solid #96ac9d;
+  padding-left: 12px;
+  white-space: pre-wrap;
+}
+.record textarea {
+  font: inherit;
+  color: inherit;
+  min-height: 72px;
+  padding: 10px;
+  resize: vertical;
+  border: 1px solid #a8baae;
+  border-radius: 7px;
+}

@@ -4,6 +4,7 @@ import '@fontsource/dm-sans/400.css';
 import '@fontsource/dm-sans/600.css';
 import './style.css';
 import { signIn, type Account, type ClassSession } from './api';
+import { Review } from './Review';
 import { Display } from './Display';
 
 function Login({ onLogin }: { onLogin: (account: Account) => void }) {
@@ -56,22 +57,41 @@ function Login({ onLogin }: { onLogin: (account: Account) => void }) {
   );
 }
 
+function closureTime(value: string) {
+  // SQLite serializes stored UTC timestamps without an offset.
+  const utc = /(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : value + 'Z';
+  return new Date(utc).toLocaleString();
+}
+
 function Classroom({ account }: { account: Account }) {
   const [workspace, setWorkspace] = useState(account.workspace);
   const [active, setActive] = useState<ClassSession | null>(null);
-  const [closed, setClosed] = useState('');
+  const [closed, setClosed] = useState<ClassSession | null>(null);
+  const [review, setReview] = useState<ClassSession | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [unknown, setUnknown] = useState(false);
   const [error, setError] = useState('');
-  const finish = useCallback(() => {
-    if (!active) return;
-    setWorkspace((w) => ({ ...w, sessions: w.sessions.filter((s) => s.id !== active.id) }));
-    setClosed(active.topic);
-    setActive(null);
-    setConfirm(false);
-    setError('');
-  }, [active]);
+  const finish = useCallback(
+    (closedAt?: string) => {
+      if (!active) return;
+      setWorkspace((w) => ({
+        ...w,
+        sessions: w.sessions.filter((s) => s.id !== active.id),
+        recent_closed: closedAt
+          ? [
+              { ...active, closed_at: closedAt },
+              ...w.recent_closed.filter((s) => s.id !== active.id),
+            ].slice(0, 20)
+          : w.recent_closed,
+      }));
+      setClosed(active);
+      setActive(null);
+      setConfirm(false);
+      setError('');
+    },
+    [active],
+  );
   async function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true);
@@ -87,7 +107,7 @@ function Classroom({ account }: { account: Account }) {
       const session = { ...input, id };
       setWorkspace((w) => ({ ...w, sessions: [session, ...w.sessions] }));
       setActive(session);
-      setClosed('');
+      setClosed(null);
     } catch {
       setUnknown(true);
       setError('Start could not be confirmed. Reload your open classes before trying again.');
@@ -112,14 +132,18 @@ function Classroom({ account }: { account: Account }) {
     setBusy(true);
     setError('');
     try {
-      await account.read(`faculty/sessions/${active.id}/close`, {});
-      finish();
+      const receipt = await account.read<{ closed_at: string }>(
+        `faculty/sessions/${active.id}/close`,
+        {},
+      );
+      finish(receipt.closed_at);
     } catch {
       setError('Closure could not be confirmed. Retry to confirm the class is closed.');
     } finally {
       setBusy(false);
     }
   }
+  if (review) return <Review account={account} session={review} onBack={() => setReview(null)} />;
   const assignment = workspace.assignments.find((a) => a.id === active?.assignment_id);
   const room = workspace.rooms.find((r) => r.id === active?.room_id);
   return (
@@ -213,9 +237,11 @@ function Classroom({ account }: { account: Account }) {
           <aside>
             <h2>Open classes</h2>
             {closed && (
-              <p role="status" className="notice">
-                Class closed · {closed}
-              </p>
+              <div className="notice">
+                <p role="status">Class closed · {closed.topic}</p>
+                <p>Stop sharing your screen before opening student records.</p>
+                <button onClick={() => setReview(closed)}>Review attendance</button>
+              </div>
             )}
             {!workspace.sessions.length && <p>You have no open classes.</p>}
             {workspace.sessions.map((s) => (
@@ -234,6 +260,22 @@ function Classroom({ account }: { account: Account }) {
             <button className="secondary" disabled={busy} onClick={reload}>
               Reload classes
             </button>
+            <section className="recent">
+              <h2>Recent closed classes</h2>
+              {workspace.recent_closed.length ? (
+                <p>Open a private roster after you stop sharing your screen.</p>
+              ) : (
+                <p>No recent closed classes.</p>
+              )}
+              {workspace.recent_closed.map((s) => (
+                <button className="session" key={s.id} disabled={busy} onClick={() => setReview(s)}>
+                  <strong>{s.topic}</strong>
+                  <span>
+                    {closureTime(s.closed_at)} · #{s.id}
+                  </span>
+                </button>
+              ))}
+            </section>
           </aside>
         </div>
       )}

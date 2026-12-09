@@ -11,6 +11,8 @@ Open the local URL printed by Vite. The development server forwards same-origin 
 
 Sign in, select a teaching assignment and room, enter the topic and choose **Start class**. Students scan the displayed code with the APPROVE student app. The portal encodes the API's complete `scan_payload` and refreshes it at the server's 30-second rotation boundary. **Close class** pauses the display and asks for confirmation before ending check-ins.
 
-Tokens stay in tab memory. Reloading the page or signing out leaves an open class running. Sign back in and use **Resume** to reopen its display. The faculty-only `GET /api/v1/faculty/workspace` lists the caller's assignments and open sessions, plus the shared room directory. It returns no student records.
+Tokens stay in tab memory. Reloading the page or signing out leaves an open class running. Sign back in and use **Resume** to reopen its display. The faculty-only `GET /api/v1/faculty/workspace` lists the caller's assignments, open sessions and 20 most recently closed classes, plus the shared room directory. It returns no student records.
 
-For the browser regression test, run `npx playwright install chromium` once and then `npm test`. Set `CHROMIUM_PATH` to use an installed Chromium executable instead. The test uses synthetic API responses to exercise a failed rotation and recovery without a running database.
+After closing a class, stop projecting and choose **Review attendance**. After signing back in, choose the class from **Recent closed classes**. Only opening review fetches the private roster. Each row shows its attendance decision separately from check-in evidence. Choose **Change attendance** to save a new status and a reason. A conflicting edit reloads the current decision for inspection before another change.
+
+For the browser regression tests, run `npx playwright install chromium` once and then `npm test`. Set `CHROMIUM_PATH` to use an installed Chromium executable instead. The tests use synthetic API responses to exercise QR rotation, recovery and review conflicts without a running database.
