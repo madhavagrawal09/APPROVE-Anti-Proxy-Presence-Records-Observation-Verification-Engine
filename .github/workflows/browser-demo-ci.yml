@@ -1,0 +1,49 @@
+name: Browser demo CI
+on:
+  push:
+    paths:
+      - "backend/**"
+      - "faculty-web/**"
+      - "student-app/**"
+      - "scripts/browser-demo/**"
+      - ".github/workflows/browser-demo-ci.yml"
+  pull_request:
+    paths:
+      - "backend/**"
+      - "faculty-web/**"
+      - "student-app/**"
+      - "scripts/browser-demo/**"
+      - ".github/workflows/browser-demo-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  browser-demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: |
+            faculty-web/package-lock.json
+            student-app/package-lock.json
+      - name: Install backend dependencies
+        run: |
+          python -m venv backend/.venv
+          backend/.venv/bin/python -m pip install -r backend/requirements.txt
+      - run: npm --prefix faculty-web ci
+      - run: npm --prefix student-app ci
+      - name: Install Chromium and system dependencies
+        working-directory: faculty-web
+        run: npx playwright install --with-deps chromium
+      - name: Run headless attendance demo
+        run: bash scripts/browser-demo/run.sh
