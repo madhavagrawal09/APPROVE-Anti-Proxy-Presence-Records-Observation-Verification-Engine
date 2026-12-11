@@ -1,0 +1,32 @@
+name: Faculty web CI
+on:
+  push:
+    paths:
+      - "faculty-web/**"
+      - ".github/workflows/faculty-web-ci.yml"
+  pull_request:
+    paths:
+      - "faculty-web/**"
+      - ".github/workflows/faculty-web-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: faculty-web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: faculty-web/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm test

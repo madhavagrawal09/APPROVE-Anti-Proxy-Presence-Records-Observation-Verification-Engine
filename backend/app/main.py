@@ -1,4 +1,5 @@
 from datetime import datetime,timedelta,timezone
+import json
 import secrets
 import jwt
 from fastapi import FastAPI,Request,Depends,HTTPException,UploadFile,File
@@ -10,12 +11,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer,HTTPAuthorizationCredentials
 from pydantic import BaseModel,Field
 from pydantic import ConfigDict, StringConstraints
-from typing import Annotated
-from sqlalchemy import insert, literal, select, update
+from typing import Annotated, Literal
+from sqlalchemy import case, insert, literal, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.core import settings,hash_password,verify_password,new_refresh_token,hash_token,access_token,decode_access
 from app.db import *
+from app.device import public_key, valid_signature
+from app.ble import advertisement
+from app.session_qr import display_payload
 from app.rate_limits import consume
 from app.roster import parse_roster,validate_roster
 
@@ -28,6 +32,10 @@ def roles(db,user_id): return [r[0] for r in db.query(Role.name).join(UserRole).
 async def validation_error(request: Request, exc: RequestValidationError):
     if request.url.path.startswith(cfg.api_v1_prefix + "/auth/"):
         return JSONResponse({"detail": "Invalid authentication request"}, status_code=422)
+    if request.url.path.endswith("/devices"):
+        return JSONResponse({"detail": "Invalid device registration"}, status_code=422)
+    if request.url.path.endswith("/check-in"):
+        return JSONResponse({"detail": "Invalid check-in request"}, status_code=422)
     return await request_validation_exception_handler(request, exc)
 
 
@@ -355,6 +363,26 @@ def my_assignments(profile: Faculty = Depends(faculty_profile), db: Session = De
     return [{"id": row.id, "section_id": row.section_id, "subject_id": row.subject_id} for row in assignments]
 
 
+@app.get(cfg.api_v1_prefix + "/faculty/workspace")
+def faculty_workspace(response: Response, profile: Faculty = Depends(faculty_profile), db: Session = Depends(get_db)):
+    assignments = (select(TeachingAssignment.id, Subject.code, Subject.name.label("subject"),
+                          Section.name.label("section"), Semester.number.label("semester"))
+                   .join(Subject, Subject.id == TeachingAssignment.subject_id)
+                   .join(Section, Section.id == TeachingAssignment.section_id)
+                   .join(Semester, Semester.id == Section.semester_id)
+                   .where(TeachingAssignment.faculty_id == profile.id).order_by(Subject.code, Section.name))
+    rooms = select(Room.id, Room.name, Room.building).order_by(Room.name)
+    sessions = (select(AttendanceSession.id, AttendanceSession.topic, AttendanceSession.assignment_id,
+                       AttendanceSession.room_id).join(TeachingAssignment)
+                .where(TeachingAssignment.faculty_id == profile.id))
+    open_sessions = sessions.where(AttendanceSession.closed_at.is_(None)).order_by(AttendanceSession.id.desc())
+    recent = (sessions.add_columns(AttendanceSession.closed_at).where(AttendanceSession.closed_at.is_not(None))
+              .order_by(AttendanceSession.closed_at.desc(), AttendanceSession.id.desc()).limit(20))
+    response.headers["Cache-Control"] = "no-store"
+    return {key: db.execute(query).mappings().all() for key, query in
+            (("assignments", assignments), ("rooms", rooms), ("sessions", open_sessions), ("recent_closed", recent))}
+
+
 @app.post(cfg.api_v1_prefix + "/faculty/sessions")
 def start_session(data: SessionStart, profile: Faculty = Depends(faculty_profile), db: Session = Depends(get_db)):
     assignment = db.query(TeachingAssignment).filter_by(id=data.assignment_id, faculty_id=profile.id).first()
@@ -395,15 +423,372 @@ def inspect_session(session: AttendanceSession = Depends(owned_session), db: Ses
             "closed_at": session.closed_at, "student_ids": students}
 
 
+def lock_session(db: Session, session_id: int):
+    # Serialize the open-state decision and timestamp with faculty closure.
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(update(AttendanceSession).where(AttendanceSession.id == session_id)
+                   .values(closed_at=AttendanceSession.closed_at))
+    return db.get(AttendanceSession, session_id, with_for_update=True, populate_existing=True)
+
+
+@app.get(cfg.api_v1_prefix + "/faculty/sessions/{session_id}/qr")
+def session_qr(response: Response, session: AttendanceSession = Depends(owned_session),
+               db: Session = Depends(get_db)):
+    session = lock_session(db, session.id)
+    if session.closed_at is not None:
+        raise HTTPException(409, "Session is closed")
+    issued_at = now()
+    payload, expires_at = display_payload(session.id, issued_at)
+    response.headers["Cache-Control"] = "no-store"
+    return {"qr_payload": payload, "issued_at": issued_at, "expires_at": expires_at,
+            "scan_payload": f"approve:check-in:v1:{session.id}:{payload}"}
+
+
+@app.post(cfg.api_v1_prefix + "/admin/rooms/{room_id}/anchors")
+def register_anchor(room_id: int, response: Response, actor: User = Depends(admin), db: Session = Depends(get_db)):
+    if not db.get(Room, room_id):
+        raise HTTPException(404, "Room not found")
+    credential = secrets.token_urlsafe(32)
+    anchor = RoomAnchor(room_id=room_id, credential_digest=hash_token(credential))
+    db.add(anchor)
+    db.flush()
+    db.add(AuditLog(actor_user_id=actor.id, action="anchor.register", entity_type="room_anchor",
+                    entity_id=str(anchor.id)))
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return {"id": anchor.id, "room_id": room_id, "credential": credential}
+
+
+@app.get(cfg.api_v1_prefix + "/admin/anchors/{anchor_id}")
+def anchor_status(anchor_id: int, actor: User = Depends(admin), db: Session = Depends(get_db)):
+    anchor = db.get(RoomAnchor, anchor_id)
+    if not anchor:
+        raise HTTPException(404, "Anchor not found")
+    return {"id": anchor.id, "room_id": anchor.room_id, "revoked_at": anchor.revoked_at,
+            "last_issued_at": anchor.last_issued_at}
+
+
+@app.post(cfg.api_v1_prefix + "/admin/anchors/{anchor_id}/revoke")
+def revoke_anchor(anchor_id: int, actor: User = Depends(admin), db: Session = Depends(get_db)):
+    changed = db.execute(update(RoomAnchor).where(RoomAnchor.id == anchor_id, RoomAnchor.revoked_at.is_(None))
+                         .values(revoked_at=now(), payload_digest=None))
+    if changed.rowcount:
+        db.add(AuditLog(actor_user_id=actor.id, action="anchor.revoke", entity_type="room_anchor",
+                        entity_id=str(anchor_id)))
+    elif not db.get(RoomAnchor, anchor_id):
+        raise HTTPException(404, "Anchor not found")
+    db.commit()
+    return {"id": anchor_id, "revoked": True}
+
+
+@app.post(cfg.api_v1_prefix + "/anchor/sessions/{session_id}/advertisement")
+def issue_advertisement(session_id: int, response: Response, auth: HTTPAuthorizationCredentials | None = Depends(bearer),
+                       db: Session = Depends(get_db)):
+    if not auth:
+        raise HTTPException(401, "Invalid anchor credential")
+    anchor = db.scalar(select(RoomAnchor).where(RoomAnchor.credential_digest == hash_token(auth.credentials),
+                                                RoomAnchor.revoked_at.is_(None)))
+    if not anchor:
+        raise HTTPException(401, "Invalid anchor credential")
+    session = lock_session(db, session_id)
+    if not session or session.room_id != anchor.room_id:
+        raise HTTPException(404, "Session not found")
+    if session.closed_at is not None:
+        raise HTTPException(409, "Session is closed")
+    # Both issuance and verification acquire the session lock before the anchor lock.
+    anchor = db.get(RoomAnchor, anchor.id, with_for_update=True, populate_existing=True)
+    if anchor.revoked_at is not None:
+        raise HTTPException(401, "Invalid anchor credential")
+    at = now()
+    payload, expires = advertisement(auth.credentials, session_id, at)
+    anchor.session_id, anchor.payload_digest = session_id, hash_token(payload)
+    anchor.last_issued_at, anchor.expires_at = at, expires
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return {"ble_payload": payload, "expires_at": expires}
+
+
+class DeviceRegistration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    public_key_hex: str = Field(pattern=r"^04[0-9a-f]{128}$", max_length=130)
+
+
+@app.post(cfg.api_v1_prefix + "/admin/students/{student_id}/devices")
+def register_device(student_id: int, data: DeviceRegistration, actor: User = Depends(admin), db: Session = Depends(get_db)):
+    consume(db, 60, [("device_register", str(actor.id), 30)])
+    if not db.get(Student, student_id):
+        raise HTTPException(404, "Student not found")
+    try:
+        public_key(data.public_key_hex)
+    except ValueError:
+        raise HTTPException(422, "Invalid P-256 public key") from None
+    device = StudentDevice(student_id=student_id, public_key=data.public_key_hex)
+    db.add(device)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Device registration conflicts with an existing registration") from None
+    db.add(AuditLog(actor_user_id=actor.id, action="device.register", entity_type="student_device", entity_id=str(device.id)))
+    db.commit()
+    return {"id": device.id, "student_id": student_id}
+
+
+@app.post(cfg.api_v1_prefix + "/admin/devices/{device_id}/revoke")
+def revoke_device(device_id: int, actor: User = Depends(admin), db: Session = Depends(get_db)):
+    consume(db, 60, [("device_revoke", str(actor.id), 30)])
+    changed = db.execute(update(StudentDevice).where(StudentDevice.id == device_id, StudentDevice.revoked_at.is_(None))
+                         .values(revoked_at=now(), challenge_digest=None, expires_at=None, challenge_session_id=None))
+    if changed.rowcount:
+        db.add(AuditLog(actor_user_id=actor.id, action="device.revoke", entity_type="student_device", entity_id=str(device_id)))
+    elif not db.get(StudentDevice, device_id):
+        raise HTTPException(404, "Device not found")
+    db.commit()
+    return {"id": device_id, "revoked": True}
+
+
+def eligible_student(session_id, user, db):
+    if "student" not in roles(db, user.id):
+        raise HTTPException(403, "Student role required")
+    student_id = db.scalar(select(Student.id).join(SessionParticipant)
+                           .where(Student.user_id == user.id, SessionParticipant.session_id == session_id))
+    if student_id is None:
+        raise HTTPException(404, "Session not found")
+    return student_id
+
+
+def active_device(db, student_id):
+    return db.scalar(select(StudentDevice).where(StudentDevice.student_id == student_id,
+                     StudentDevice.revoked_at.is_(None)).with_for_update())
+
+
+@app.post(cfg.api_v1_prefix + "/student/sessions/{session_id}/device-challenge")
+def device_challenge(session_id: int, response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    student_id = eligible_student(session_id, user, db)
+    consume(db, 60, [("device_challenge", str(user.id), 30)])
+    if lock_session(db, session_id).closed_at is not None:
+        raise HTTPException(409, "Session is closed")
+    device = active_device(db, student_id)
+    if device is None:
+        raise HTTPException(409, "No active device registration")
+    challenge = f"approve:check-in:v1:{session_id}:{device.id}:{secrets.token_hex(32)}"
+    expires = now() + timedelta(seconds=60)
+    device.challenge_session_id, device.challenge_digest, device.expires_at = session_id, hash_token(challenge), expires
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return {"challenge": challenge, "expires_at": expires}
+
+
+class DeviceProof(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    challenge: str = Field(pattern=r"^approve:check-in:v1:[0-9]+:[0-9]+:[0-9a-f]{64}$", max_length=150)
+    signature_hex: str = Field(pattern=r"^[0-9a-f]+$", min_length=16, max_length=144)
+
+
+class CheckInInput(BaseModel):
+    device_proof: DeviceProof | None = None
+    ble_payload: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$", max_length=32)
+    qr_payload: str | None = Field(default=None, pattern=r"^qr1\.[0-9a-f]{64}$", max_length=68)
+    model_config = ConfigDict(extra="forbid")
+
+
+class UnreadableCheckInProof(BaseModel):
+    # Recognized evidence fields that failed strict parsing still identify an attempt.
+    model_config = ConfigDict(extra="forbid")
+    device_proof: object = None
+    ble_payload: object = None
+    qr_payload: object = None
+
+
+def retain_failed_attempt(db: Session, detail: str):
+    # Called under the session lock, before writing any evidence.
+    db.commit()
+    raise HTTPException(422, detail + "; attempt pending review")
+
+
+@app.post(cfg.api_v1_prefix + "/student/sessions/{session_id}/check-in")
+def check_in(session_id: int, request: Request, data: CheckInInput | UnreadableCheckInProof | None = None,
+             user: User = Depends(current_user), db: Session = Depends(get_db)):
+    student_id = eligible_student(session_id, user, db)
+    if request.query_params:
+        raise HTTPException(422, "Check-in takes no query parameters")
+    device_proof = data.device_proof if data else None
+    proof = data.qr_payload if data else None
+    ble = data.ble_payload if data else None
+    quotas = []
+    if proof is not None:
+        quotas.append(("qr_submit", str(user.id), 30))
+    if ble is not None:
+        quotas.append(("ble_submit", str(user.id), 30))
+    if device_proof is not None:
+        quotas.append(("device_submit", str(user.id), 30))
+    quota_error = None
+    if quotas:
+        try:
+            consume(db, 60, quotas)
+        except HTTPException as exc:
+            if exc.status_code != 429:
+                raise
+            quota_error = exc
+    session = lock_session(db, session_id)
+    if session.closed_at is not None:
+        raise HTTPException(409, "Session is closed")
+    checked_at = now()
+    attempt = db.get(AttendanceAttempt, (session_id, student_id))
+    if attempt is None:
+        attempt = AttendanceAttempt(session_id=session_id, student_id=student_id, attempted_at=checked_at)
+        db.add(attempt)
+        db.flush()
+    if quota_error:
+        db.commit()
+        raise quota_error
+    if isinstance(data, UnreadableCheckInProof):
+        retain_failed_attempt(db, "Invalid check-in request")
+    if ble is not None:
+        anchor = db.scalar(select(RoomAnchor).where(
+            RoomAnchor.payload_digest == hash_token(ble), RoomAnchor.session_id == session_id,
+            RoomAnchor.room_id == session.room_id, RoomAnchor.revoked_at.is_(None)).with_for_update())
+    device = active_device(db, student_id) if device_proof else None
+    checked_at = now()
+    if ble is not None:
+        if anchor is None:
+            retain_failed_attempt(db, "Invalid or expired room advertisement")
+        # Compare in UTC; SQLite returns offset-naive values stored as UTC.
+        issued, expires = anchor.last_issued_at, anchor.expires_at
+        if issued.tzinfo is None:
+            issued, expires = issued.replace(tzinfo=timezone.utc), expires.replace(tzinfo=timezone.utc)
+        if not issued <= checked_at < expires:
+            retain_failed_attempt(db, "Invalid or expired room advertisement")
+    if proof is not None:
+        expected, _ = display_payload(session.id, checked_at)
+        if not secrets.compare_digest(expected, proof):
+            retain_failed_attempt(db, "Invalid or expired session QR")
+    device_evidence = db.get(DeviceEvidence, (session_id, student_id))
+    if device_proof:
+        expires = device.expires_at if device else None
+        if expires and expires.tzinfo is None:
+            expires = expires.replace(tzinfo=timezone.utc)
+        if not (device and device.challenge_session_id == session_id and expires
+                and expires - timedelta(seconds=60) <= checked_at < expires
+                and device.challenge_digest == hash_token(device_proof.challenge)
+                and valid_signature(device.public_key, device_proof.challenge, device_proof.signature_hex)):
+            retain_failed_attempt(db, "Device proof unavailable or invalid")
+        device.challenge_digest = device.challenge_session_id = device.expires_at = None
+        if device_evidence is None:
+            device_evidence = DeviceEvidence(session_id=session_id, student_id=student_id,
+                                             device_id=device.id, verified_at=checked_at)
+            db.add(device_evidence)
+    if proof is not None and attempt.qr_verified_at is None:
+        attempt.qr_verified_at = checked_at
+    evidence = db.get(BleEvidence, (session_id, student_id))
+    if ble is not None and evidence is None:
+        evidence = BleEvidence(session_id=session_id, student_id=student_id, anchor_id=anchor.id, verified_at=checked_at)
+        db.add(evidence)
+    attempted_at = attempt.attempted_at
+    if attempted_at.tzinfo is None:  # SQLite stores UTC without the offset.
+        attempted_at = attempted_at.replace(tzinfo=timezone.utc)
+    result = {"session_id": session_id, "student_id": student_id,
+              "status": attempt.status, "attempted_at": attempted_at}
+    if device_evidence:
+        verified = device_evidence.verified_at
+        result["device_verified_at"] = verified if verified.tzinfo else verified.replace(tzinfo=timezone.utc)
+    if evidence:
+        verified = evidence.verified_at
+        result["ble_verified_at"] = verified if verified.tzinfo else verified.replace(tzinfo=timezone.utc)
+    if attempt.qr_verified_at is not None:
+        verified = attempt.qr_verified_at
+        result["qr_verified_at"] = verified if verified.tzinfo else verified.replace(tzinfo=timezone.utc)
+    db.commit()
+    return result
+
+
 @app.post(cfg.api_v1_prefix + "/faculty/sessions/{session_id}/close")
 def close_session(session: AttendanceSession = Depends(owned_session), profile: Faculty = Depends(faculty_profile),
                   db: Session = Depends(get_db)):
-    changed = db.execute(update(AttendanceSession).where(
-        AttendanceSession.id == session.id, AttendanceSession.closed_at.is_(None)
-    ).values(closed_at=now()))
-    if changed.rowcount:
+    session = lock_session(db, session.id)
+    if session.closed_at is None:
+        session.closed_at = now()
+        participant = SessionParticipant
+        attempted = select(AttendanceAttempt.student_id).where(
+            AttendanceAttempt.session_id == participant.session_id,
+            AttendanceAttempt.student_id == participant.student_id).exists()
+        classified = select(AttendanceOutcome.student_id).where(
+            AttendanceOutcome.session_id == participant.session_id,
+            AttendanceOutcome.student_id == participant.student_id).exists()
+        rows = select(participant.session_id, participant.student_id,
+                      case((attempted, "PENDING_REVIEW"), else_="ABSENT"), literal(0)).where(
+                          participant.session_id == session.id, ~classified)
+        db.execute(insert(AttendanceOutcome).from_select(["session_id", "student_id", "status", "version"], rows))
         db.add(AuditLog(actor_user_id=profile.user_id, action="session.close", entity_type="attendance_session",
                         entity_id=str(session.id)))
     db.commit()
     db.refresh(session)
     return {"id": session.id, "closed_at": session.closed_at}
+
+
+class ReviewDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["PRESENT", "ABSENT"]
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    expected_version: int = Field(ge=0)
+
+
+def review_time(value: datetime | None):
+    # SQLite returns offset-naive values stored as UTC.
+    return value.replace(tzinfo=timezone.utc) if value is not None and value.tzinfo is None else value
+
+
+def decision_record(outcome: AttendanceOutcome):
+    return {"student_id": outcome.student_id, "status": outcome.status, "version": outcome.version,
+            "reviewer_user_id": outcome.reviewer_user_id, "reason": outcome.reason, "reviewed_at": review_time(outcome.reviewed_at)}
+
+
+@app.get(cfg.api_v1_prefix + "/faculty/sessions/{session_id}/review")
+def review_roster(response: Response, session: AttendanceSession = Depends(owned_session), db: Session = Depends(get_db)):
+    if session.closed_at is None:
+        raise HTTPException(409, "Close the session before review")
+    response.headers["Cache-Control"] = "no-store"
+    # Composite joins keep every piece of evidence scoped to this session and participant.
+    def matches(model):
+        return (model.session_id == AttendanceOutcome.session_id) & (model.student_id == AttendanceOutcome.student_id)
+
+    rows = db.execute(select(AttendanceOutcome, Student.enrollment_number, Student.full_name,
+                             AttendanceAttempt.attempted_at, AttendanceAttempt.qr_verified_at,
+                             BleEvidence.verified_at, DeviceEvidence.verified_at)
+                      .join(Student, Student.id == AttendanceOutcome.student_id)
+                      .outerjoin(AttendanceAttempt, matches(AttendanceAttempt))
+                      .outerjoin(BleEvidence, matches(BleEvidence)).outerjoin(DeviceEvidence, matches(DeviceEvidence))
+                      .where(AttendanceOutcome.session_id == session.id).order_by(AttendanceOutcome.student_id))
+    return [{**decision_record(outcome), "enrollment_number": number, "full_name": name,
+             "attempted_at": review_time(attempted), "qr_verified_at": review_time(qr),
+             "ble_verified_at": review_time(ble), "device_verified_at": review_time(device)}
+            for outcome, number, name, attempted, qr, ble, device in rows]
+
+
+@app.post(cfg.api_v1_prefix + "/faculty/sessions/{session_id}/review/{student_id}")
+def review_attendance(student_id: int, data: ReviewDecision, session: AttendanceSession = Depends(owned_session),
+                      profile: Faculty = Depends(faculty_profile), db: Session = Depends(get_db)):
+    session = lock_session(db, session.id)
+    if session.closed_at is None:
+        raise HTTPException(409, "Close the session before review")
+    outcome = db.get(AttendanceOutcome, (session.id, student_id))
+    if outcome is None:
+        raise HTTPException(404, "Participant not found")
+    if outcome.version != data.expected_version:
+        if (outcome.version == data.expected_version + 1 and outcome.status == data.status
+                and outcome.reason == data.reason and outcome.reviewer_user_id == profile.user_id):
+            return decision_record(outcome)
+        raise HTTPException(409, "Decision changed; reload the review roster")
+    if outcome.status == data.status:
+        raise HTTPException(409, "Attendance already has that status")
+    previous = outcome.status
+    outcome.status, outcome.reason = data.status, data.reason
+    outcome.reviewer_user_id, outcome.reviewed_at = profile.user_id, now()
+    outcome.version += 1
+    db.add(AuditLog(actor_user_id=profile.user_id, action="attendance.review", entity_type="attendance_outcome",
+                    entity_id=f"{session.id}:{student_id}", created_at=outcome.reviewed_at,
+                    details=json.dumps({"session_id": session.id, "student_id": student_id, "previous": previous,
+                                        "status": outcome.status, "reason": outcome.reason, "version": outcome.version})))
+    receipt = decision_record(outcome)
+    db.commit()
+    return receipt

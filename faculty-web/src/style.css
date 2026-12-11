@@ -1,0 +1,273 @@
+:root {
+  font-family: 'DM Sans', sans-serif;
+  color: #163f37;
+  background: #f5f6ed;
+  font-synthesis: none;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  min-height: 100vh;
+}
+header {
+  background: #143f35;
+  color: white;
+  min-height: 74px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px max(5vw, calc((100vw - 1120px) / 2));
+}
+.brand,
+.identity,
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.brand {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+}
+.brand i {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 2px solid #c9ec87;
+  color: #c9ec87;
+  border-radius: 9px;
+  font-style: normal;
+}
+main {
+  width: min(90%, 1120px);
+  margin: clamp(36px, 7vw, 96px) auto;
+}
+.login,
+.grid {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr;
+  gap: clamp(32px, 7vw, 100px);
+  align-items: start;
+}
+.login {
+  align-items: center;
+}
+.eyebrow {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.17em;
+  font-weight: 600;
+  color: #456752;
+}
+h1,
+h2,
+p {
+  margin: 0 0 18px;
+}
+h1 {
+  font-size: clamp(44px, 6vw, 80px);
+  line-height: 1;
+  letter-spacing: -0.065em;
+  font-weight: 600;
+  margin-bottom: 38px;
+}
+h1 span {
+  color: #638c38;
+}
+h2 {
+  font-size: 26px;
+  letter-spacing: -0.045em;
+  overflow-wrap: anywhere;
+}
+p {
+  line-height: 1.55;
+}
+hr {
+  border: 0;
+  border-top: 1px solid #cbd4c6;
+  margin: 26px 0;
+}
+.card {
+  padding: clamp(24px, 3.5vw, 48px);
+  background: #fff;
+  border: 1px solid #d6dfd0;
+  border-radius: 18px;
+  box-shadow: 0 8px 28px #254b3209;
+}
+label {
+  display: grid;
+  gap: 7px;
+  margin: 19px 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+input,
+select,
+button {
+  font: inherit;
+}
+input,
+select {
+  min-height: 48px;
+  width: 100%;
+  padding: 10px 13px;
+  border: 1px solid #a8baae;
+  border-radius: 7px;
+  background: white;
+  color: inherit;
+}
+button {
+  cursor: pointer;
+  padding: 12px 18px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: #174c40;
+  color: white;
+  font-weight: 600;
+}
+button:hover {
+  filter: brightness(0.9);
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 3px solid #6b9e51;
+  outline-offset: 3px;
+}
+form > button {
+  width: 100%;
+  margin-top: 6px;
+}
+.secondary,
+.session {
+  background: transparent;
+  border-color: #96ac9d;
+  color: #234d40;
+}
+.session {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 12px 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.session span {
+  white-space: nowrap;
+}
+.identity button {
+  border-color: #7f9b8b;
+  background: transparent;
+}
+.notice {
+  border-left: 3px solid #658b47;
+  padding: 8px 16px;
+}
+.codecard {
+  text-align: center;
+}
+.qr {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+}
+.qr svg {
+  width: 100%;
+  height: auto;
+}
+.display > p {
+  margin: 10px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+[role='alert'] {
+  color: #8d301e;
+}
+.motif {
+  display: grid;
+  grid-template-columns: repeat(3, 15px);
+  gap: 5px;
+  margin-top: 36px;
+}
+.motif i {
+  aspect-ratio: 1;
+  background: #9cb77b;
+  border-radius: 3px;
+}
+.motif i:nth-child(3n + 1) {
+  background: #365d44;
+}
+.motif i:nth-child(5) {
+  visibility: hidden;
+}
+@media (max-width: 700px) {
+  .login,
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 28px;
+  }
+  .motif {
+    display: none;
+  }
+  .intro h1 {
+    margin-bottom: 16px;
+  }
+  .identity {
+    font-size: 14px;
+  }
+  .live .codecard {
+    grid-row: 1;
+  }
+  main {
+    margin: 34px auto;
+  }
+  .card {
+    padding: 24px;
+  }
+}
+
+.recent {
+  margin-top: 32px;
+}
+.recent .session {
+  flex-wrap: wrap;
+}
+.record {
+  margin: 16px 0;
+  padding: 24px;
+  overflow-wrap: anywhere;
+}
+.record-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+.record h3 {
+  margin: 0 0 8px;
+}
+.record-head strong {
+  color: #315938;
+}
+.decision {
+  border-left: 3px solid #96ac9d;
+  padding-left: 12px;
+  white-space: pre-wrap;
+}
+.record textarea {
+  font: inherit;
+  color: inherit;
+  min-height: 72px;
+  padding: 10px;
+  resize: vertical;
+  border: 1px solid #a8baae;
+  border-radius: 7px;
+}

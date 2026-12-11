@@ -41,6 +41,8 @@ CCTV, face recognition, uniform detection, and ESP32 hardware are explicitly def
 
 The backend setup guide is in [backend/README.md](backend/README.md). Phase 1 implementation boundaries and remaining hardening are recorded in [docs/PHASE-1-IMPLEMENTATION.md](docs/PHASE-1-IMPLEMENTATION.md).
 
+Run the [faculty and student browser demo](docs/BROWSER-DEMO.md) to rehearse QR check-in and an audited attendance correction against disposable PostgreSQL.
+
 ## Architecture and security
 - [Architecture and system boundaries](docs/ARCHITECTURE.md)
 - [Security baseline and threat model](docs/SECURITY.md)

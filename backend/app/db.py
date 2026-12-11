@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import BigInteger, create_engine, ForeignKey, String, Integer, Boolean, DateTime, JSON, Text, UniqueConstraint
+from sqlalchemy import Index, BigInteger, CheckConstraint, ForeignKeyConstraint, create_engine, ForeignKey, String, Integer, Boolean, DateTime, JSON, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from app.core import settings
 
@@ -151,6 +151,20 @@ class SessionParticipant(Base):
     student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), primary_key=True)
 
 
+class AttendanceAttempt(Base):
+    __tablename__ = "attendance_attempts"
+    __table_args__ = (
+        ForeignKeyConstraint(["session_id", "student_id"],
+                             ["session_participants.session_id", "session_participants.student_id"]),
+        CheckConstraint("status = 'PENDING_REVIEW'", name="attendance_attempt_pending"),
+    )
+    session_id: Mapped[int] = mapped_column(primary_key=True)
+    student_id: Mapped[int] = mapped_column(primary_key=True)
+    attempted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    status: Mapped[str] = mapped_column(String(20), default="PENDING_REVIEW")
+    qr_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class RateLimitBucket(Base):
     __tablename__ = "rate_limit_buckets"
     scope: Mapped[str] = mapped_column(String(24), primary_key=True)
@@ -166,3 +180,63 @@ class CredentialState(Base):
     pending: Mapped[bool] = mapped_column(default=False)
     code_digest: Mapped[str | None] = mapped_column(String(64), unique=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RoomAnchor(Base):
+    __tablename__ = "room_anchors"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    room_id: Mapped[int] = mapped_column(ForeignKey("rooms.id"))
+    credential_digest: Mapped[str] = mapped_column(String(64), unique=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_issued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    session_id: Mapped[int | None] = mapped_column(ForeignKey("attendance_sessions.id"))
+    payload_digest: Mapped[str | None] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class BleEvidence(Base):
+    __tablename__ = "ble_evidence"
+    __table_args__ = (ForeignKeyConstraint(
+        ["session_id", "student_id"], ["attendance_attempts.session_id", "attendance_attempts.student_id"]),)
+    session_id: Mapped[int] = mapped_column(primary_key=True)
+    student_id: Mapped[int] = mapped_column(primary_key=True)
+    anchor_id: Mapped[int] = mapped_column(ForeignKey("room_anchors.id"))
+    verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class StudentDevice(Base):
+    __tablename__ = "student_devices"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id"))
+    public_key: Mapped[str] = mapped_column(String(130), unique=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    challenge_digest: Mapped[str | None] = mapped_column(String(64))
+    challenge_session_id: Mapped[int | None] = mapped_column(ForeignKey("attendance_sessions.id"))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (Index("uq_student_device_active", "student_id", unique=True,
+                            postgresql_where=revoked_at.is_(None), sqlite_where=revoked_at.is_(None)),)
+
+
+class DeviceEvidence(Base):
+    __tablename__ = "device_evidence"
+    __table_args__ = (ForeignKeyConstraint(
+        ["session_id", "student_id"], ["attendance_attempts.session_id", "attendance_attempts.student_id"]),)
+    session_id: Mapped[int] = mapped_column(primary_key=True)
+    student_id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("student_devices.id"))
+    verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AttendanceOutcome(Base):
+    __tablename__ = "attendance_outcomes"
+    __table_args__ = (
+        ForeignKeyConstraint(["session_id", "student_id"], ["session_participants.session_id", "session_participants.student_id"]),
+        CheckConstraint("status IN ('PENDING_REVIEW', 'ABSENT', 'PRESENT')"),
+    )
+    session_id: Mapped[int] = mapped_column(primary_key=True)
+    student_id: Mapped[int] = mapped_column(primary_key=True)
+    status: Mapped[str] = mapped_column(String(20))
+    version: Mapped[int] = mapped_column()
+    reviewer_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    reason: Mapped[str | None] = mapped_column(String(500))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
