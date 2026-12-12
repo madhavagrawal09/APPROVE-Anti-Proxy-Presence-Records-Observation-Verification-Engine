@@ -3,6 +3,7 @@ import { ActivityIndicator, AppState, KeyboardAvoidingView, Linking, Platform, P
   StyleSheet, Text, TextInput, View } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { NativeEvidence } from './src/NativeEvidence';
 import { Auth, parseScan, SignInRequired, studentApi, validSession } from './src/api';
 
 const base = process.env.EXPO_PUBLIC_API_URL || (Platform.OS === 'android'
@@ -102,6 +103,7 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
       <Text style={s.intro}>Scan the rotating QR displayed by your faculty member.</Text>
       <View style={s.scanCard}><View style={s.scanSymbol}><Text style={s.scanGlyph}>⌗</Text></View>
         <Text style={s.scanTitle}>Classroom scanner</Text><Button label="Open scanner" onPress={start}/></View>
+      <NativeEvidence base={base} auth={auth} expire={expire}/>
     </>}
     {screen.kind === 'camera' && <>
       <Text style={s.intro}>Keep the classroom code inside the frame.</Text>
@@ -122,6 +124,7 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
       <Text style={s.copy}>Your QR was accepted. Your check-in is awaiting faculty review.</Text>
       <View style={s.row}><Text style={s.label}>Session</Text><Text style={s.value}>#{screen.session}</Text></View>
       <View style={s.row}><Text style={s.label}>Attempt recorded</Text><Text style={s.value}>{new Date(screen.at).toLocaleString()}</Text></View>
+      <NativeEvidence base={base} auth={auth} session={screen.session} expire={expire}/>
       <Button label="Done" onPress={() => set({ kind: 'ready' })}/></View>}
     {screen.kind === 'rescan' && <View style={s.card}><Text style={s.copy}>This QR is expired or invalid for session #{screen.session}. Your attempt was saved for faculty review.</Text>
       <Button label="Rescan classroom QR" onPress={start}/></View>}

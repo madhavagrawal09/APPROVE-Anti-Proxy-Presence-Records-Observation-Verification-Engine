@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {generateKeyPairSync, sign as ecdsaSign, verify as ecdsaVerify} from 'node:crypto';
 import { parseScan, studentApi, validSession, SignInRequired } from '../src/api.ts';
 
 const proof = 'qr1.' + 'a'.repeat(64);
@@ -38,4 +39,59 @@ test('student sign-in confirms role through the API and releases a nonstudent re
   });
   await assert.rejects(api.signIn('faculty-fixture', 'fixture'), /student account/i);
   assert.deepEqual(calls, ['/api/v1/auth/login', '/api/v1/auth/me', '/api/v1/auth/logout']);
+});
+
+test('room evidence requires a 16-byte token and server confirmation for the same pending session', async t => {
+  const payload = 'ab'.repeat(16);
+  let received = 0;
+  let receipt = {session_id: 12, status: 'PENDING_REVIEW', ble_verified_at: '2026-01-01T10:00:00Z'};
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    received++;
+    assert.ok(url.endsWith('/student/sessions/12/check-in'));
+    assert.deepEqual(JSON.parse(String(init.body)), {ble_payload:payload});
+    return Response.json(receipt);
+  });
+  await assert.rejects(api.addRoom(auth, '12', 'not-a-room-frame'));
+  assert.equal(received, 0);
+  await api.addRoom(auth, '12', payload);
+  receipt = {...receipt, session_id: 13};
+  await assert.rejects(api.addRoom(auth, '12', payload));
+});
+
+test('device signing uses the exact server challenge and requires a device receipt', async t => {
+  const challenge = 'approve:check-in:v1:12:1:' + 'b'.repeat(64);
+  const {privateKey, publicKey} = generateKeyPairSync('ec', {namedCurve:'prime256v1'});
+  let current = challenge;
+  let signatureRequests = 0;
+  let verified = true;
+  const sign = async (value: string) => {
+    signatureRequests++;
+    assert.equal(value, challenge);
+    return ecdsaSign('sha256', Buffer.from(value, 'ascii'), privateKey).toString('hex');
+  };
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/device-challenge')) return Response.json({challenge:current});
+    const body = JSON.parse(String(init.body));
+    assert.deepEqual(Object.keys(body), ['device_proof']);
+    assert.equal(body.device_proof.challenge, challenge);
+    assert.ok(ecdsaVerify('sha256', Buffer.from(challenge, 'ascii'), publicKey, Buffer.from(body.device_proof.signature_hex, 'hex')));
+    return Response.json({session_id:12,status:'PENDING_REVIEW',device_verified_at:verified ? '2026-01-01T10:00:00Z' : null});
+  });
+  await api.addDevice(auth, '12', sign);
+  current = challenge.replace(':12:', ':13:');
+  await assert.rejects(api.addDevice(auth, '12', sign));
+  assert.equal(signatureRequests, 1);
+  current = challenge; verified = false;
+  await assert.rejects(api.addDevice(auth, '12', sign));
+});
+
+test('unregistered devices and expired sign-in do not trigger local signing', async t => {
+  let status = 409;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({}, {status}));
+  let signed = false;
+  const sign = async () => { signed = true; return ''; };
+  await assert.rejects(api.addDevice(auth, '12', sign), /registration/);
+  status = 401;
+  await assert.rejects(api.addDevice(auth, '12', sign), SignInRequired);
+  assert.equal(signed, false);
 });

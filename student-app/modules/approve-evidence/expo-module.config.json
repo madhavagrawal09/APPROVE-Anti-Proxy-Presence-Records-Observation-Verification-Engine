@@ -1,0 +1,5 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": { "modules": ["ApproveEvidenceModule"] },
+  "android": { "modules": ["expo.modules.approveevidence.ApproveEvidenceModule"] }
+}
