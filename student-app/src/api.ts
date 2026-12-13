@@ -1,6 +1,7 @@
 export type Scan = { session: string | null; proof: string };
 export type Auth = { username: string; access: string; refresh?: string };
 export type CheckIn =
+  | { kind: 'present'; at: string }
   | { kind: 'pending'; at: string }
   | { kind: 'rescan' }
   | { kind: 'unavailable'; message: string };
@@ -68,7 +69,10 @@ export function studentApi(base: string) {
     if (status === 429) throw new Error('Too many scans. Wait a minute before trying again.');
     if (status === 200 && String(data.session_id) === session && data.status === 'PENDING_REVIEW' &&
         typeof data.qr_verified_at === 'string' && typeof data.attempted_at === 'string' &&
-        Number.isFinite(Date.parse(data.attempted_at))) return { kind: 'pending', at: data.attempted_at };
+        Number.isFinite(Date.parse(data.attempted_at))) {
+      if (data.attendance_status === 'PRESENT') return { kind: 'present', at: data.attempted_at };
+      if (data.attendance_status === undefined) return { kind: 'pending', at: data.attempted_at };
+    }
     throw new Error('Check-in could not be confirmed. Scan the current classroom code to try again.');
   }
   return { signIn, signOut, checkIn };

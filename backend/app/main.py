@@ -600,12 +600,6 @@ class UnreadableCheckInProof(BaseModel):
     qr_payload: object = None
 
 
-def retain_failed_attempt(db: Session, detail: str):
-    # Called under the session lock, before writing any evidence.
-    db.commit()
-    raise HTTPException(422, detail + "; attempt pending review")
-
-
 @app.post(cfg.api_v1_prefix + "/student/sessions/{session_id}/check-in")
 def check_in(session_id: int, request: Request, data: CheckInInput | UnreadableCheckInProof | None = None,
              user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -642,8 +636,16 @@ def check_in(session_id: int, request: Request, data: CheckInInput | UnreadableC
     if quota_error:
         db.commit()
         raise quota_error
+    outcome = db.get(AttendanceOutcome, (session_id, student_id))
+
+    def reject_proof(detail: str):
+        # Preserve the attempt, without modifying any previously accepted evidence.
+        present = outcome is not None and outcome.status == "PRESENT"
+        db.commit()
+        raise HTTPException(422, detail + ("; attendance already present" if present else "; attempt pending review"))
+
     if isinstance(data, UnreadableCheckInProof):
-        retain_failed_attempt(db, "Invalid check-in request")
+        reject_proof("Invalid check-in request")
     if ble is not None:
         anchor = db.scalar(select(RoomAnchor).where(
             RoomAnchor.payload_digest == hash_token(ble), RoomAnchor.session_id == session_id,
@@ -652,18 +654,20 @@ def check_in(session_id: int, request: Request, data: CheckInInput | UnreadableC
     checked_at = now()
     if ble is not None:
         if anchor is None:
-            retain_failed_attempt(db, "Invalid or expired room advertisement")
+            reject_proof("Invalid or expired room advertisement")
         # Compare in UTC; SQLite returns offset-naive values stored as UTC.
         issued, expires = anchor.last_issued_at, anchor.expires_at
         if issued.tzinfo is None:
             issued, expires = issued.replace(tzinfo=timezone.utc), expires.replace(tzinfo=timezone.utc)
         if not issued <= checked_at < expires:
-            retain_failed_attempt(db, "Invalid or expired room advertisement")
+            reject_proof("Invalid or expired room advertisement")
     if proof is not None:
         expected, _ = display_payload(session.id, checked_at)
         if not secrets.compare_digest(expected, proof):
-            retain_failed_attempt(db, "Invalid or expired session QR")
+            reject_proof("Invalid or expired session QR")
     device_evidence = db.get(DeviceEvidence, (session_id, student_id))
+    evidence = db.get(BleEvidence, (session_id, student_id))
+    previously_complete = attempt.qr_verified_at is not None and evidence is not None and device_evidence is not None
     if device_proof:
         expires = device.expires_at if device else None
         if expires and expires.tzinfo is None:
@@ -672,7 +676,7 @@ def check_in(session_id: int, request: Request, data: CheckInInput | UnreadableC
                 and expires - timedelta(seconds=60) <= checked_at < expires
                 and device.challenge_digest == hash_token(device_proof.challenge)
                 and valid_signature(device.public_key, device_proof.challenge, device_proof.signature_hex)):
-            retain_failed_attempt(db, "Device proof unavailable or invalid")
+            reject_proof("Device proof unavailable or invalid")
         device.challenge_digest = device.challenge_session_id = device.expires_at = None
         if device_evidence is None:
             device_evidence = DeviceEvidence(session_id=session_id, student_id=student_id,
@@ -680,15 +684,26 @@ def check_in(session_id: int, request: Request, data: CheckInInput | UnreadableC
             db.add(device_evidence)
     if proof is not None and attempt.qr_verified_at is None:
         attempt.qr_verified_at = checked_at
-    evidence = db.get(BleEvidence, (session_id, student_id))
     if ble is not None and evidence is None:
         evidence = BleEvidence(session_id=session_id, student_id=student_id, anchor_id=anchor.id, verified_at=checked_at)
         db.add(evidence)
+    # Only the request that supplies the missing evidence can make this decision.
+    # Reads and retries of complete legacy attempts must never reclassify them.
+    if (not previously_complete and attempt.qr_verified_at is not None and evidence is not None
+            and device_evidence is not None and (outcome is None or outcome.status == "PENDING_REVIEW")):
+        if outcome is None:
+            outcome = AttendanceOutcome(session_id=session_id, student_id=student_id, version=0)
+            db.add(outcome)
+        outcome.status = "PRESENT"
+        db.add(AuditLog(action="attendance.auto_present", entity_type="attendance_outcome",
+                        entity_id=f"{session_id}:{student_id}", created_at=checked_at))
     attempted_at = attempt.attempted_at
     if attempted_at.tzinfo is None:  # SQLite stores UTC without the offset.
         attempted_at = attempted_at.replace(tzinfo=timezone.utc)
     result = {"session_id": session_id, "student_id": student_id,
               "status": attempt.status, "attempted_at": attempted_at}
+    if outcome is not None and outcome.status == "PRESENT":
+        result["attendance_status"] = outcome.status
     if device_evidence:
         verified = device_evidence.verified_at
         result["device_verified_at"] = verified if verified.tzinfo else verified.replace(tzinfo=timezone.utc)
