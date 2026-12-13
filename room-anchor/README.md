@@ -1,0 +1,34 @@
+# Android room anchor
+
+This foreground-only Android 12+ app uses a credential issued for one room. An administrator provisions it with the existing room-anchor API and delivers it privately to the operator. The operator enters the open class session number and credential, grants Nearby devices permission and taps **Start broadcasting**. Keep the screen open and Bluetooth enabled during class. **Stop**, leaving the activity or turning the screen off ends the run. A new run requires credential entry. Use a trusted keyboard for entry.
+
+## Build
+
+Open `android/` in Android Studio or use a local Gradle installation (tested with Gradle 9.0.0, JDK 17, SDK platform 36 and build tools 36.0.0). The build binds credentials to a single HTTPS API origin. Supply the same four hex digits used for the student's `EXPO_PUBLIC_BLE_COMPANY_ID`. Use an assigned, authorized identifier on actual hardware. These example values are synthetic.
+
+```sh
+gradle -p android -PanchorOrigin=https://synthetic.example.invalid -PanchorCompanyId=FFFF assembleDebug
+```
+
+The debug APK is under `android/build/outputs/apk/debug/`. The app disables broadcasting when the origin or identifier is unconfigured. Configure a trusted TLS certificate and synchronized clocks at the API and phone. The response must include a current HTTP Date header. The credential is masked, held in memory for this run and omitted from saved state, logs and receipts. The app uses the configured origin directly and disables HTTP redirects.
+
+## Broadcast and rotation
+
+The app posts to `/api/v1/anchor/sessions/{session_id}/advertisement` with the room's bearer credential. The Android advertiser receives the company ID as an integer and exactly 20 bytes as its manufacturer-specific data: ASCII `APV1` and the 16 decoded `ble_payload` bytes, in order. Android encodes the company ID little-endian on air. The frame omits the room credential, session ID, student data and device name.
+
+The server issues a token for the current 30-second UTC window. The app bounds the platform advertising timeout using the returned expiry, request timing, HTTP Date precision and local clock. It stops the current advertisement before requesting the next window. A short silent interval near rotation is expected. Late responses and radio callbacks from a prior run cannot restart broadcasting.
+
+Closure or revocation blocks issuance and verification at the server immediately. The phone learns about it on the next request, so an already-issued frame can still be on air until its bounded timeout. A failed request or radio failure stops the run and shows an operator message. Re-enter the credential and restart after resolving the problem.
+
+## Host-side lifecycle test
+
+From this directory with JDK 17 or later:
+
+```sh
+classes=$(mktemp -d)
+javac -d "$classes" android/src/main/java/org/approve/anchor/BroadcastCycle.java tests/BroadcastCycleTest.java
+java -ea -cp "$classes" org.approve.anchor.BroadcastCycleTest
+rm -r "$classes"
+```
+
+The synthetic scheduler and radio check frame bytes, boundary gaps, expiry, stale callbacks, revocation and stop behavior. An Android advertising-capable phone and Android/iOS scanners are needed to verify actual radio delivery and OS permission behavior.
