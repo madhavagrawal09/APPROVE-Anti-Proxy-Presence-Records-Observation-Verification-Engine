@@ -271,3 +271,11 @@ form > button {
   border: 1px solid #a8baae;
   border-radius: 7px;
 }
+
+.portal-link { display: block; margin-top: 20px; color: #235943; }
+.roster { max-width: 900px; }
+.roster .card { margin-bottom: 24px; }
+.roster-table { overflow: auto; max-height: 28rem; margin: 20px 0; }
+.roster-table table { width: 100%; border-collapse: collapse; }
+.roster-table td, .roster-table th { padding: 10px; text-align: left; border-bottom: 1px solid #d6dfd0; }
+.roster-table th { position: sticky; top: 0; background: #f5f6ed; }

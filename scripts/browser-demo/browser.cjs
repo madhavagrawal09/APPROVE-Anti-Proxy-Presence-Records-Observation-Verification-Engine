@@ -91,6 +91,7 @@ async function run() {
     await expect(noShow).toContainText('Present');
     await expect(noShow).toContainText('Instructor observed the synthetic lab exercise.');
     console.log('PASS: faculty closed the class and corrected the synthetic no-show to Present.');
+    await require('./admin-roster.cjs').verifyAdminRoster(faculty, signIn, expect);
   } finally {
     await browser.close();
   }

@@ -261,6 +261,18 @@ def faculty(data:dict,db:Session=Depends(get_db),actor:User=Depends(admin)):
     db.add(UserRole(user_id=user.id,role_id=role.id)); db.add(Faculty(user_id=user.id,employee_code=code,full_name=name))
     db.add(AuditLog(actor_user_id=actor.id,action="faculty.provision",entity_type="faculty",details=f"employee_code={code}"))
     db.commit(); return {"user_id":user.id,"username":username,"pending_activation":True}
+@app.get(cfg.api_v1_prefix + "/admin/sections")
+def roster_sections(response: Response, db: Session = Depends(get_db), actor: User = Depends(admin)):
+    query = (select(Section.id, Section.name, Branch.code.label("branch"), Semester.number.label("semester"),
+                    AcademicYear.label.label("academic_year"))
+             .join(Branch, Branch.id == Section.branch_id)
+             .join(Semester, Semester.id == Section.semester_id)
+             .join(AcademicYear, AcademicYear.id == Semester.academic_year_id)
+             .order_by(AcademicYear.label.desc(), Branch.code, Semester.number, Section.name))
+    response.headers["Cache-Control"] = "no-store"
+    return db.execute(query).mappings().all()
+
+
 @app.post(cfg.api_v1_prefix+"/admin/roster-imports/preview")
 async def roster_preview(section_id:int,file:UploadFile=File(...),db:Session=Depends(get_db),actor:User=Depends(admin)):
     consume(db, cfg.roster_preview_window_seconds, [("roster_preview", str(actor.id), cfg.roster_preview_limit)])
