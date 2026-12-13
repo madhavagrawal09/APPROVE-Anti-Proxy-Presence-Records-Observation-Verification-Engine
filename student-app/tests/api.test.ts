@@ -19,6 +19,12 @@ test('a pending receipt requires the matching session and server QR evidence', a
     assert.deepEqual(JSON.parse(String(init.body)), { qr_payload: proof }); return Response.json(reply);
   });
   assert.equal((await api.checkIn(auth, '12', proof)).kind, 'pending');
+  reply = { ...reply, ble_verified_at: '2026-01-01T10:00:02Z', device_verified_at: '2026-01-01T10:00:03Z' };
+  assert.equal((await api.checkIn(auth, '12', proof)).kind, 'pending'); // Historical evidence alone cannot decide attendance.
+  reply = { ...reply, attendance_status: 'PRESENT' };
+  assert.equal((await api.checkIn(auth, '12', proof)).kind, 'present');
+  reply = { ...reply, session_id: 13 };
+  await assert.rejects(api.checkIn(auth, '12', proof));
   reply = { session_id: 12, status: 'PENDING_REVIEW' };
   await assert.rejects(api.checkIn(auth, '12', proof));
 });

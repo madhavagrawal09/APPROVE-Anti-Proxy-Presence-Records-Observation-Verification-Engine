@@ -1098,7 +1098,8 @@ def test_device_migration_preserves_pending_evidence(client, teaching, database)
     assert datetime.fromisoformat(receipt["ble_verified_at"]) == datetime.fromisoformat(receipt["qr_verified_at"]) == verified
 
 
-def test_device_with_qr_and_ble(client, teaching, database, monkeypatch):
+@pytest.mark.parametrize("mode", ["combined", "incremental", "isolation", "legacy", "close_race"])
+def test_device_with_qr_and_ble(client, teaching, database, monkeypatch, fail_audit_insert, mode):
     teacher, student = teaching["teacher"], teaching["student"]
     room_id = teaching["start"]["room_id"]
     key, registration = synthetic_device()
@@ -1120,11 +1121,91 @@ def test_device_with_qr_and_ble(client, teaching, database, monkeypatch):
     assert client.post(check, headers=student, json=proofs | signed_check_in(wrong_key, challenge)).status_code == 422
     pending = client.post(check, headers=student).json()
     assert set(pending) == {"status", "student_id", "session_id", "attempted_at"}
-    response = client.post(check, headers=student, json=proofs | signed_check_in(key, challenge))
-    assert response.status_code == 200
-    receipt = response.json()
-    assert receipt["status"] == "PENDING_REVIEW"
-    assert receipt["device_verified_at"] == receipt["qr_verified_at"] == receipt["ble_verified_at"]
+    signed = signed_check_in(key, challenge)
+    faculty = f"faculty/sessions/{sid}"
+
+    def submit(body):
+        return client.post(check, headers=student, json=body)
+
+    def close():
+        return client.post(faculty + "/close", headers=teacher)
+
+    def race(first, second):
+        barrier = Barrier(2)
+        def run(callback):
+            barrier.wait(timeout=10)
+            return callback()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            return list(pool.map(run, (first, second)))
+
+    expected = "PRESENT"
+    if mode == "combined":
+        with fail_audit_insert("attendance.auto_present"):
+            submit(proofs | signed)
+        assert client.post(check, headers=student).json() == pending
+        response = submit(proofs | signed)
+        assert response.status_code == 200
+        receipt = response.json()
+        assert receipt["attendance_status"] == "PRESENT" and receipt["status"] == "PENDING_REVIEW"
+        assert receipt["device_verified_at"] == receipt["qr_verified_at"] == receipt["ble_verified_at"]
+        assert submit(proofs | signed).status_code == 422  # single-use challenge
+        assert client.post(check, headers=student).json() == receipt
+    elif mode == "isolation":
+        # Other participants' QR and this student's QR in a sibling session cannot fill the gap.
+        other = activated_login(client, teaching["accounts"][1])
+        assert client.post(check, headers=other, json={"qr_payload": qr}).status_code == 200
+        sibling = client.post("faculty/sessions", headers=teacher, json=teaching["start"]).json()["id"]
+        qr2 = client.get(f"faculty/sessions/{sibling}/qr", headers=teacher).json()["qr_payload"]
+        assert client.post(f"student/sessions/{sibling}/check-in", headers=student, json={"qr_payload": qr2}).status_code == 200
+        partial = submit(signed | {"ble_payload": ble}).json()
+        assert "attendance_status" not in partial and "qr_verified_at" not in partial
+        expected = "PENDING_REVIEW"
+    else:
+        partial = submit(signed | {"ble_payload": ble}).json()
+        assert "attendance_status" not in partial and "qr_verified_at" not in partial
+        def scan():
+            return submit({"qr_payload": qr})
+        if mode == "incremental":
+            first, second = race(scan, scan)
+            assert first.status_code == second.status_code == 200
+            assert first.json() == second.json() and first.json()["attendance_status"] == "PRESENT"
+        elif mode == "legacy":
+            # Simulate three pieces of evidence accepted under the old pending-only policy.
+            with database.begin() as db:
+                db.get(AttendanceAttempt, (sid, student_id)).qr_verified_at = fixed
+            assert "attendance_status" not in scan().json()
+            expected = "PENDING_REVIEW"
+        else:
+            final, closed = race(scan, close)
+            assert closed.status_code == 200 and final.status_code in (200, 409)
+            if final.status_code == 409:
+                expected = "PENDING_REVIEW"
+            else:
+                assert final.json()["attendance_status"] == "PRESENT"
+    assert close().status_code == 200
+    assert submit({"qr_payload": qr}).status_code == 409
+    rows = client.get(faculty + "/review", headers=teacher).json()
+    own = next(row for row in rows if row["student_id"] == student_id)
+    assert own["status"] == expected and own["version"] == 0 and own["reviewer_user_id"] is None
+    other_status = "PENDING_REVIEW" if mode == "isolation" else "ABSENT"
+    assert all(row["status"] == other_status for row in rows if row["student_id"] != student_id)
+    with database() as db:
+        events = db.query(AuditLog).filter_by(action="attendance.auto_present").all()
+        assert len(events) == int(expected == "PRESENT")
+        if events:
+            assert events[0].entity_id == f"{sid}:{student_id}" and events[0].actor_user_id is None
+            assert events[0].created_at == fixed
+    if mode == "combined":
+        path = f"{faculty}/review/{student_id}"
+        decision = {"status": "ABSENT", "expected_version": 0, "reason": ""}
+        assert client.post(path, headers=teacher, json=decision).status_code == 422
+        decision["reason"] = "Synthetic faculty correction"
+        assert client.post(path, headers=teacher, json=decision).json()["version"] == 1
+        assert close().status_code == 200
+        with database() as db:
+            correction = db.query(AuditLog).filter_by(action="attendance.review").one()
+            assert correction.actor_user_id == teaching["assignment"]["faculty_user_id"]
+            assert json.loads(correction.details)["previous"] == "PRESENT"
 
 
 @pytest.mark.parametrize("preview", [ROWS + [("TEST-03", "Test Three"), ("TEST-04", "Test Four")]], indirect=True)

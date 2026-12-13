@@ -46,7 +46,7 @@ function SignIn({ onLogin, notice }: { onLogin: (auth: Auth) => void; notice: st
 type Screen =
   | { kind: 'ready' | 'camera' | 'waiting' }
   | { kind: 'legacy'; proof: string }
-  | { kind: 'pending'; session: string; at: string }
+  | { kind: 'pending' | 'present'; session: string; at: string }
   | { kind: 'rescan'; session: string }
   | { kind: 'error'; text: string };
 
@@ -76,7 +76,7 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
     try {
       const result = await studentApi(base).checkIn(auth, id, proof);
       if (!mounted.current) return;
-      if (result.kind === 'pending') set({ ...result, session: id });
+      if (result.kind === 'pending' || result.kind === 'present') set({ ...result, session: id });
       else if (result.kind === 'rescan') set({ kind: 'rescan', session: id });
       else set({ kind: 'error', text: result.message });
     } catch (err) {
@@ -95,7 +95,7 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
   }
   useEffect(() => { if (screen.kind !== 'waiting' && screen.kind !== 'camera') gate.current = false; }, [screen]);
   const titles = { ready: 'Class check-in', camera: 'Scan classroom QR', waiting: 'Checking in…', legacy: 'Session number',
-    pending: 'Pending review', rescan: 'Scan a fresh code', error: 'Check-in unavailable' };
+    present: 'Present', pending: 'Pending review', rescan: 'Scan a fresh code', error: 'Check-in unavailable' };
   return <>
     <Text accessibilityRole="header" style={s.heading}>{titles[screen.kind]}</Text>
     {screen.kind === 'ready' && <>
@@ -118,8 +118,8 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
       <Button label="Check in" disabled={!validSession(session)} onPress={() => {
         if (!gate.current) { gate.current = true; void send(session, screen.proof); }
       }}/><Button label="Scan another code" onPress={start}/></View>}
-    {screen.kind === 'pending' && <View style={s.card}><Text style={s.receiptMark}>✓</Text>
-      <Text style={s.copy}>Your QR was accepted. Your check-in is awaiting faculty review.</Text>
+    {(screen.kind === 'pending' || screen.kind === 'present') && <View style={s.card}><Text style={s.receiptMark}>✓</Text>
+      <Text style={s.copy}>{screen.kind === 'present' ? 'Your attendance was recorded as present.' : 'Your QR was accepted. Your check-in is awaiting faculty review.'}</Text>
       <View style={s.row}><Text style={s.label}>Session</Text><Text style={s.value}>#{screen.session}</Text></View>
       <View style={s.row}><Text style={s.label}>Attempt recorded</Text><Text style={s.value}>{new Date(screen.at).toLocaleString()}</Text></View>
       <Button label="Done" onPress={() => set({ kind: 'ready' })}/></View>}
