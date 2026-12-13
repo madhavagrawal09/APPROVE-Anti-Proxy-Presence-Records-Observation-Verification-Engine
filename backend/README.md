@@ -104,3 +104,11 @@ Closing a new session atomically creates one outcome per frozen participant. A s
 The assigned faculty member can GET `/api/v1/faculty/sessions/{session_id}/review` after closure. The roster includes the student's name and enrollment number, attempt and evidence timestamps, current outcome, version, and latest review details. To decide a pending case or correct an existing outcome, POST `{"status":"PRESENT","reason":"Confirmed against the signed class register","expected_version":0}` to that path followed by `/{student_id}`. Faculty may choose `PRESENT` or `ABSENT`. A nonblank reason is required. The server records the authenticated reviewer, UTC time, previous and new outcome, reason, student, session and version in the append-only audit log in the same transaction. An exact retry returns the saved decision; a conflicting stale edit returns 409. Evidence and original attempts are preserved.
 
 Upgrade with check-in/session traffic paused until the new code is serving. Migration 0010 puts all pre-existing frozen rosters (including sessions still open) into pending review: earlier versions could lose a first failed submission and the database cannot reconstruct it. Those participants receive no automatic absence. Downgrading removes the current outcomes table; take a backup before downgrade.
+
+### Attendance reports
+
+Faculty open **Attendance history and reports** from Class sessions, then choose a teaching assignment. Its semester summary counts distinct students from closed session rosters. The two thresholds overlap: a student above 75% also counts above 60%. Thresholds use the exact ratio of present decisions to all present and absent decisions. Students with no decisions have no percentage. The history date filters apply to the UTC session start date, inclusive, and do not narrow the semester summary.
+
+Each closed session offers one CSV with enrollment number, student name, and current attendance status. Formula-like identifiers and names are escaped for spreadsheet use. The export omits review reasons, evidence, and credentials.
+
+Students open **My attendance report** from Class check-in to see their own semester totals and subject breakdown. Semester totals weight each eligible closed session equally. Pending and unclassified roster entries are reported separately. Reports reflect subsequent faculty corrections.

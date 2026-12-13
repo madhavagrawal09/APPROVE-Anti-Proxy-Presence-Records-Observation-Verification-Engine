@@ -4,6 +4,7 @@ export type Assignment = {
   subject: string;
   section: string;
   semester: number;
+  academic_year: string;
 };
 export type Room = { id: number; name: string; building: string | null };
 export type ClassSession = { id: number; topic: string; assignment_id: number; room_id: number };
@@ -42,6 +43,7 @@ async function request<T>(path: string, token?: string, body?: object): Promise<
       typeof data.detail === 'string' ? data.detail : 'The request could not be completed.',
     );
   }
+  if (response.headers.get("Content-Type")?.startsWith("text/csv")) return response.blob() as Promise<T>;
   return response.json();
 }
 
