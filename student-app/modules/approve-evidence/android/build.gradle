@@ -4,5 +4,10 @@ plugins {
 }
 group = 'expo.modules.approveevidence'
 version = '0.1.0'
-android { namespace "expo.modules.approveevidence" }
+android {
+  namespace "expo.modules.approveevidence"
+  defaultConfig {
+    versionName project.version.toString()
+  }
+}
 dependencies { testImplementation 'junit:junit:4.13.2' }
