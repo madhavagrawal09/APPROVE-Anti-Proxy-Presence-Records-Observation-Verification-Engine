@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  APP_REVISION: dd1a585916daf8e1bf28a118de5b5a5aad456d95
+  APP_REVISION: 07c1bd8ba17823acd6a50197af8eaf0e0fadf10b
   EXPO_NO_TELEMETRY: '1'
 
 defaults:
