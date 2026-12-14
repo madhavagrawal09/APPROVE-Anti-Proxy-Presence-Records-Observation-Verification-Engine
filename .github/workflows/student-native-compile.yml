@@ -43,7 +43,7 @@ jobs:
           test -s app/build/outputs/apk/debug/app-debug.apk
 
   ios:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 90
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
