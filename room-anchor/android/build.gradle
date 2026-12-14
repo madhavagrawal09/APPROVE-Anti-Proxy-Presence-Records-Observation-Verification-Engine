@@ -1,0 +1,28 @@
+buildscript {
+    repositories { google(); mavenCentral() }
+    dependencies { classpath 'com.android.tools.build:gradle:8.12.0' }
+}
+apply plugin: 'com.android.application'
+
+// Pin the credential destination and manufacturer ID when building the pilot.
+def origin = providers.gradleProperty('anchorOrigin').getOrElse('https://anchor.invalid')
+def company = providers.gradleProperty('anchorCompanyId').getOrElse('')
+if (!(origin ==~ /https:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?/) ||
+        !(company.isEmpty() || company ==~ /[0-9A-Fa-f]{4}/)) {
+    throw new GradleException('Set an HTTPS origin and a four-digit hexadecimal company ID.')
+}
+android {
+    namespace 'org.approve.anchor'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+    defaultConfig {
+        applicationId 'org.approve.anchor'
+        minSdk 31
+        targetSdk 36
+        versionCode 1
+        versionName '0.1'
+        buildConfigField 'String', 'API_ORIGIN', '"' + origin + '"'
+        buildConfigField 'String', 'COMPANY_ID', '"' + company + '"'
+    }
+    buildFeatures { buildConfig true }
+}

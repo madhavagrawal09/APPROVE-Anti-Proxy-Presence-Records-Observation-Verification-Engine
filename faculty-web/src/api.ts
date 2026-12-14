@@ -4,6 +4,7 @@ export type Assignment = {
   subject: string;
   section: string;
   semester: number;
+  academic_year: string;
 };
 export type Room = { id: number; name: string; building: string | null };
 export type ClassSession = { id: number; topic: string; assignment_id: number; room_id: number };
@@ -28,9 +29,9 @@ async function request<T>(path: string, token?: string, body?: object): Promise<
     method: body ? 'POST' : 'GET',
     headers: {
       ...(token && { Authorization: 'Bearer ' + token }),
-      ...(body && { 'Content-Type': 'application/json' }),
+      ...(body && !(body instanceof FormData) && { 'Content-Type': 'application/json' }),
     },
-    body: body && JSON.stringify(body),
+    body: body instanceof FormData ? body : body && JSON.stringify(body),
     cache: 'no-store',
     credentials: 'omit',
     signal: AbortSignal.timeout(10000),
@@ -42,13 +43,14 @@ async function request<T>(path: string, token?: string, body?: object): Promise<
       typeof data.detail === 'string' ? data.detail : 'The request could not be completed.',
     );
   }
+  if (response.headers.get("Content-Type")?.startsWith("text/csv")) return response.blob() as Promise<T>;
   return response.json();
 }
 
-export async function signIn(username: string, password: string) {
+async function openWorkspace<T>(username: string, password: string, path: string) {
   let tokens = await request<Tokens>('auth/login', undefined, { username, password });
   if (tokens.must_change_password)
-    throw new Error('Complete your required password change before opening the faculty workspace.');
+    throw new Error('Complete your required password change before opening the workspace.');
   let refreshing: Promise<void> | undefined;
   async function read<T>(path: string, body?: object): Promise<T> {
     const previous = tokens.access_token;
@@ -77,11 +79,19 @@ export async function signIn(username: string, password: string) {
     await request('auth/logout', tokens.access_token, { refresh_token: tokens.refresh_token });
   }
   try {
-    const workspace = await read<Workspace>('faculty/workspace');
+    const workspace = await read<T>(path);
     return { username, read, signOut, workspace };
   } catch (error) {
     await signOut().catch(() => {});
     throw error;
   }
 }
+export function signIn(username: string, password: string) {
+  return openWorkspace<Workspace>(username, password, 'faculty/workspace');
+}
+export type RosterSection = { id: number; name: string; branch: string; academic_year: string; semester: number };
+export function adminSignIn(username: string, password: string) {
+  return openWorkspace<RosterSection[]>(username, password, 'admin/sections');
+}
+export type AdminAccount = Awaited<ReturnType<typeof adminSignIn>>;
 export type Account = Awaited<ReturnType<typeof signIn>>;

@@ -1,3 +1,8 @@
+export type AttendanceTotals = { present: number; absent: number; pending: number; percentage: number | null };
+export type SemesterReport = AttendanceTotals & {
+  semester_id: number; semester: number; academic_year: string;
+  subjects: (AttendanceTotals & {subject_id: number; subject: string; code: string})[];
+};
 export type Scan = { session: string | null; proof: string };
 export type Auth = { username: string; access: string; refresh?: string };
 export type CheckIn =
@@ -75,5 +80,44 @@ export function studentApi(base: string) {
     }
     throw new Error('Check-in could not be confirmed. Scan the current classroom code to try again.');
   }
-  return { signIn, signOut, checkIn };
+  function evidenceError(status: number) {
+    if (status === 401) throw new SignInRequired('Your sign-in expired. Sign in again.');
+    if (status === 429) throw new Error('Too many requests. Wait a minute and try again.');
+    if ([403, 404, 409].includes(status)) throw new Error('Session or device registration unavailable. Contact your faculty member.');
+    throw new Error('Evidence could not be confirmed. Your check-in remains recorded.');
+  }
+
+  async function confirmEvidence(auth: Auth, session: string, body: object, field: string) {
+    const {status, data} = await request('/student/sessions/' + session + '/check-in', auth.access, body);
+    if (status !== 200 || String(data.session_id) !== session || data.status !== 'PENDING_REVIEW' ||
+        typeof data[field] !== 'string' || !Number.isFinite(Date.parse(data[field]))) evidenceError(status);
+    if (data.attendance_status === 'PRESENT') return 'present' as const;
+    if (data.attendance_status === undefined) return 'pending' as const;
+    throw new Error('Unexpected attendance decision.');
+  }
+
+  async function addRoom(auth: Auth, session: string, payload: string) {
+    if (!validSession(session) || !/^[0-9a-f]{32}$/.test(payload) || payload.length !== 32)
+      throw new Error('Invalid room signal.');
+    return confirmEvidence(auth, session, {ble_payload: payload}, 'ble_verified_at');
+  }
+
+  async function addDevice(auth: Auth, session: string, sign: (challenge: string) => Promise<string>) {
+    if (!validSession(session)) throw new Error('Invalid session.');
+    const {status, data} = await request('/student/sessions/' + session + '/device-challenge', auth.access, {});
+    if (status !== 200) evidenceError(status);
+    const challenge = data.challenge;
+    const match = typeof challenge === 'string' && /^approve:check-in:v1:([1-9][0-9]*):[1-9][0-9]*:[0-9a-f]{64}$/.exec(challenge);
+    if (!match || match[0] !== challenge || match[1] !== session) throw new Error('Unexpected device challenge.');
+    const signature = await sign(challenge);
+    return confirmEvidence(auth, session, {device_proof: {challenge, signature_hex: signature}}, 'device_verified_at');
+  }
+
+  async function attendanceReport(auth: Auth): Promise<SemesterReport[]> {
+    const {status, data} = await request('/student/attendance-report', auth.access);
+    if (status === 401) throw new SignInRequired('Your sign-in expired. Sign in again.');
+    if (status !== 200) throw new Error('Could not load your attendance report.');
+    return data;
+  }
+  return { signIn, signOut, checkIn, addRoom, addDevice, attendanceReport };
 }

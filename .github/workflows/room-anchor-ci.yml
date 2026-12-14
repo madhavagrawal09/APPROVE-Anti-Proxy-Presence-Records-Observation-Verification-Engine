@@ -1,0 +1,51 @@
+name: Room anchor CI
+
+on:
+  push:
+    paths:
+      - 'room-anchor/**'
+      - '.github/workflows/room-anchor-ci.yml'
+  pull_request:
+    paths:
+      - 'room-anchor/**'
+      - '.github/workflows/room-anchor-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: room-anchor
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17.0.21+9'
+      - name: Test advertisement frame and lifecycle
+        run: |
+          classes=$(mktemp -d)
+          javac -d "$classes" android/src/main/java/org/approve/anchor/BroadcastCycle.java tests/BroadcastCycleTest.java
+          java -ea -cp "$classes" org.approve.anchor.BroadcastCycleTest
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.0.0'
+          cache-disabled: true
+      - name: Install Android SDK packages
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"'
+      - name: Assemble debug APK with synthetic configuration
+        run: |
+          gradle --no-daemon -p android -PanchorOrigin=https://synthetic.example.invalid -PanchorCompanyId=FFFF assembleDebug
+      - name: Verify debug APK and signature
+        run: |
+          apk=android/build/outputs/apk/debug/RoomAnchor-debug.apk
+          test -s "$apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$apk"

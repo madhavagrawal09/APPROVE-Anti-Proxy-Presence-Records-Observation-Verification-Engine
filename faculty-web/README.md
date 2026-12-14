@@ -16,3 +16,9 @@ Tokens stay in tab memory. Reloading the page or signing out leaves an open clas
 After closing a class, stop projecting and choose **Review attendance**. After signing back in, choose the class from **Recent closed classes**. Only opening review fetches the private roster. Each row shows its attendance decision separately from check-in evidence. Choose **Change attendance** to save a new status and a reason. A conflicting edit reloads the current decision for inspection before another change.
 
 For the browser regression tests, run `npx playwright install chromium` once and then `npm test`. Set `CHROMIUM_PATH` to use an installed Chromium executable instead. The tests use synthetic API responses to exercise QR rotation, recovery and review conflicts without a running database.
+
+### Administrator roster imports
+
+Open `/admin` on the same web origin or use **Administrator sign-in** from the faculty sign-in page. Configure a static host to serve the portal entry point at `/admin`. Sign in with an administrator account that has completed its required password change. Choose the destination section and an Excel workbook, then select **Preview workbook** to inspect names, enrollment numbers, emails and row errors. Empty and invalid previews cannot be confirmed. Changing the section or workbook clears the preview.
+
+**Confirm import** creates the student accounts pending activation and enrolls them in the selected section. If confirmation is interrupted, **Check import status** retrieves the batch status. Expired or conflicting previews require a fresh preview. The disposable PostgreSQL browser rehearsal in `scripts/browser-demo/run.sh` exercises the portal with synthetic workbooks.

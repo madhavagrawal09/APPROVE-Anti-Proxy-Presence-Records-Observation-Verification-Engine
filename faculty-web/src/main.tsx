@@ -3,11 +3,16 @@ import { createRoot } from 'react-dom/client';
 import '@fontsource/dm-sans/400.css';
 import '@fontsource/dm-sans/600.css';
 import './style.css';
-import { signIn, type Account, type ClassSession } from './api';
+import { History } from './History';
+import { adminSignIn, signIn, type AdminAccount, type Account, type ClassSession } from './api';
+import { AdminRoster } from './AdminRoster';
 import { Review } from './Review';
 import { Display } from './Display';
 
-function Login({ onLogin }: { onLogin: (account: Account) => void }) {
+const adminPortal = window.location.pathname.replace(/\/$/, '') === '/admin';
+if (adminPortal) document.title = 'Roster imports · APPROVE';
+
+function Login({ authenticate }: { authenticate: (username: string, password: string) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -17,7 +22,7 @@ function Login({ onLogin }: { onLogin: (account: Account) => void }) {
     setBusy(true);
     setError('');
     try {
-      onLogin(await signIn(String(data.get('username')).trim(), String(data.get('password'))));
+      await authenticate(String(data.get('username')).trim(), String(data.get('password')));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Sign-in unavailable.');
     } finally {
@@ -27,13 +32,14 @@ function Login({ onLogin }: { onLogin: (account: Account) => void }) {
   return (
     <main className="login">
       <section className="intro">
-        <p className="eyebrow">Faculty workspace</p>
+        <p className="eyebrow">{adminPortal ? 'Administrator workspace' : 'Faculty workspace'}</p>
         <h1>
-          Classroom
+          {adminPortal ? 'Section' : 'Classroom'}
           <br />
-          check-in<span>.</span>
+          {adminPortal ? 'rosters' : 'check-in'}<span>.</span>
         </h1>
-        <p>Start your class and share its attendance code with students.</p>
+        <p>{adminPortal ? 'Preview an Excel roster and confirm student enrollment for a section.' :
+          'Start your class and share its attendance code with students.'}</p>
         <div className="motif" aria-hidden="true">
           {Array.from({ length: 9 }, (_, i) => (
             <i key={i} />
@@ -41,7 +47,7 @@ function Login({ onLogin }: { onLogin: (account: Account) => void }) {
         </div>
       </section>
       <form onSubmit={submit} className="card">
-        <h2>Faculty sign-in</h2>
+        <h2>{adminPortal ? 'Administrator sign-in' : 'Faculty sign-in'}</h2>
         <label>
           Username
           <input autoComplete="username" name="username" required autoCapitalize="none" />
@@ -52,6 +58,7 @@ function Login({ onLogin }: { onLogin: (account: Account) => void }) {
         </label>
         {error && <p role="alert">{error}</p>}
         <button disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
+        <a className="portal-link" href={adminPortal ? '/' : '/admin'}>{adminPortal ? 'Faculty sign-in' : 'Administrator sign-in'}</a>
       </form>
     </main>
   );
@@ -68,6 +75,7 @@ function Classroom({ account }: { account: Account }) {
   const [active, setActive] = useState<ClassSession | null>(null);
   const [closed, setClosed] = useState<ClassSession | null>(null);
   const [review, setReview] = useState<ClassSession | null>(null);
+  const [history, setHistory] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [unknown, setUnknown] = useState(false);
@@ -144,6 +152,7 @@ function Classroom({ account }: { account: Account }) {
     }
   }
   if (review) return <Review account={account} session={review} onBack={() => setReview(null)} />;
+  if (history) return <History account={account} onBack={() => setHistory(false)} onReview={setReview} />;
   const assignment = workspace.assignments.find((a) => a.id === active?.assignment_id);
   const room = workspace.rooms.find((r) => r.id === active?.room_id);
   return (
@@ -262,6 +271,7 @@ function Classroom({ account }: { account: Account }) {
             </button>
             <section className="recent">
               <h2>Recent closed classes</h2>
+              <button className="secondary" onClick={() => setHistory(true)}>Attendance history and reports</button>
               {workspace.recent_closed.length ? (
                 <p>Open a private roster after you stop sharing your screen.</p>
               ) : (
@@ -284,7 +294,7 @@ function Classroom({ account }: { account: Account }) {
 }
 
 function App() {
-  const [account, setAccount] = useState<Account | null>(null);
+  const [account, setAccount] = useState<({kind: 'faculty'; session: Account} | {kind: 'admin'; session: AdminAccount}) | null>(null);
   return (
     <>
       <header>
@@ -293,10 +303,10 @@ function App() {
         </div>
         {account && (
           <div className="identity">
-            {account.username}
+            {account.session.username}
             <button
               onClick={() => {
-                void account.signOut().catch(() => {});
+                void account.session.signOut().catch(() => {});
                 setAccount(null);
               }}
             >
@@ -305,7 +315,12 @@ function App() {
           </div>
         )}
       </header>
-      {account ? <Classroom account={account} /> : <Login onLogin={setAccount} />}
+      {account?.kind === 'admin' ? <AdminRoster account={account.session}/> :
+        account?.kind === 'faculty' ? <Classroom account={account.session}/> :
+          <Login authenticate={async (username, password) => {
+            if (adminPortal) setAccount({kind: 'admin', session: await adminSignIn(username, password)});
+            else setAccount({kind: 'faculty', session: await signIn(username, password)});
+          }}/>}
     </>
   );
 }

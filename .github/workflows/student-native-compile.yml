@@ -1,0 +1,70 @@
+name: Student native compile
+
+on:
+  push:
+    paths: ['student-app/**', '.github/workflows/student-native-compile.yml']
+  pull_request:
+    paths: ['student-app/**', '.github/workflows/student-native-compile.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  EXPO_NO_TELEMETRY: '1'
+
+defaults:
+  run:
+    working-directory: student-app
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: npm ci
+      - run: npx --no-install expo prebuild --platform android --no-install
+      - name: Install the Android toolchain used by the generated project
+        run: exec "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006"
+      - name: Compile the evidence module and assemble the ARM64 debug app
+        working-directory: student-app/android
+        run: |
+          ./gradlew --no-daemon :approve-evidence:compileDebugKotlin :app:assembleDebug -PreactNativeArchitectures=arm64-v8a
+          test -s app/build/outputs/apk/debug/app-debug.apk
+
+  ios:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npx --no-install expo prebuild --platform ios --no-install
+      - name: Install native dependencies
+        working-directory: student-app/ios
+        run: |
+          pod install
+          grep -F 'ApproveEvidence (' Podfile.lock
+      - name: Compile the unsigned simulator app
+        working-directory: student-app/ios
+        run: |
+          xcodebuild -workspace APPROVEStudent.xcworkspace -scheme APPROVEStudent \
+            -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/approve-ios" CODE_SIGNING_ALLOWED=NO build
+          test -x "$RUNNER_TEMP/approve-ios/Build/Products/Debug-iphonesimulator/APPROVEStudent.app/APPROVEStudent"

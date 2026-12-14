@@ -3,7 +3,8 @@ import { ActivityIndicator, AppState, KeyboardAvoidingView, Linking, Platform, P
   StyleSheet, Text, TextInput, View } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { Auth, parseScan, SignInRequired, studentApi, validSession } from './src/api';
+import { NativeEvidence } from './src/NativeEvidence';
+import { Auth, type AttendanceTotals, type SemesterReport, parseScan, SignInRequired, studentApi, validSession } from './src/api';
 
 const base = process.env.EXPO_PUBLIC_API_URL || (Platform.OS === 'android'
   ? 'http://10.0.2.2:8765/api/v1' : 'http://127.0.0.1:8765/api/v1');
@@ -44,7 +45,8 @@ function SignIn({ onLogin, notice }: { onLogin: (auth: Auth) => void; notice: st
 }
 
 type Screen =
-  | { kind: 'ready' | 'camera' | 'waiting' }
+  | { kind: 'ready' | 'camera' | 'waiting' | 'loadingReport' }
+  | { kind: 'report'; reports: SemesterReport[]; selected: number }
   | { kind: 'legacy'; proof: string }
   | { kind: 'pending' | 'present'; session: string; at: string }
   | { kind: 'rescan'; session: string }
@@ -85,6 +87,19 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
       else set({ kind: 'error', text: message(err) });
     } finally { gate.current = false; }
   }
+  async function report() {
+    if (gate.current) return;
+    gate.current = true;
+    set({kind: 'loadingReport'});
+    try {
+      const reports = await studentApi(base).attendanceReport(auth);
+      if (mounted.current) set({kind: 'report', reports, selected: 0});
+    } catch (err) {
+      if (!mounted.current) return;
+      if (err instanceof SignInRequired) expire(err.message);
+      else set({kind: 'error', text: message(err)});
+    } finally { gate.current = false; }
+  }
   function scanned(data: string) {
     if (gate.current || screen.kind !== 'camera') return;
     gate.current = true;
@@ -94,15 +109,36 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
     setSession(''); // Keep duplicate camera events out until this camera unmounts.
   }
   useEffect(() => { if (screen.kind !== 'waiting' && screen.kind !== 'camera') gate.current = false; }, [screen]);
-  const titles = { ready: 'Class check-in', camera: 'Scan classroom QR', waiting: 'Checking in…', legacy: 'Session number',
-    present: 'Present', pending: 'Pending review', rescan: 'Scan a fresh code', error: 'Check-in unavailable' };
+  const titles = { ready: 'Class check-in', camera: 'Scan classroom QR', waiting: 'Checking in…', loadingReport: 'Loading report…', report: 'My attendance report', legacy: 'Session number',
+    present: 'Present', pending: 'Pending review', rescan: 'Scan a fresh code', error: 'Request unavailable' };
+  const selected = screen.kind === 'report' ? screen.reports[screen.selected] : undefined;
+  function figures(row: AttendanceTotals) {
+    return <><Text style={s.value}>{row.percentage === null ? 'No decided sessions' : row.percentage + '% attendance'}</Text>
+      <Text style={s.copy}>{row.present} present · {row.absent} absent · {row.pending} pending</Text></>;
+  }
   return <>
     <Text accessibilityRole="header" style={s.heading}>{titles[screen.kind]}</Text>
     {screen.kind === 'ready' && <>
       <Text style={s.intro}>Scan the rotating QR displayed by your faculty member.</Text>
       <View style={s.scanCard}><View style={s.scanSymbol}><Text style={s.scanGlyph}>⌗</Text></View>
         <Text style={s.scanTitle}>Classroom scanner</Text><Button label="Open scanner" onPress={start}/></View>
+      <NativeEvidence base={base} auth={auth} expire={expire}/>
+      <Button label="My attendance report" onPress={report}/>
     </>}
+    {screen.kind === 'report' && <View style={s.card}>
+      {screen.reports.length > 1 && screen.reports.map((term, i) =>
+        <Button key={term.semester_id} label={term.academic_year + ' · Semester ' + term.semester}
+          disabled={i === screen.selected} onPress={() => set({...screen, selected: i})}/>)}
+      {selected ? <>
+        <Text style={s.scanTitle}>{selected.academic_year} · Semester {selected.semester}</Text>
+        {figures(selected)}
+        <Text style={s.copy}>Percentages use present and absent decisions from closed sessions. Pending records are shown separately.</Text>
+        {selected.subjects.map(subject => <View key={subject.subject_id} style={s.subject}>
+          <Text style={s.label}>{subject.code} · {subject.subject}</Text>{figures(subject)}
+        </View>)}
+      </> : <Text style={s.copy}>You have no closed sessions on your attendance record yet.</Text>}
+      <Button label="Back to check-in" onPress={() => set({kind: 'ready'})}/>
+    </View>}
     {screen.kind === 'camera' && <>
       <Text style={s.intro}>Keep the classroom code inside the frame.</Text>
       <View style={s.camera}>{foreground && <CameraView style={StyleSheet.absoluteFill} facing="back"
@@ -111,7 +147,7 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
         <View pointerEvents="none" style={s.frame}/></View>
       <Button label="Cancel scan" onPress={() => set({ kind: 'ready' })}/>
     </>}
-    {screen.kind === 'waiting' && <ActivityIndicator accessibilityLabel="Submitting check-in" color={ink}/>}
+    {(screen.kind === 'waiting' || screen.kind === 'loadingReport') && <ActivityIndicator accessibilityLabel={titles[screen.kind]} color={ink}/>}
     {screen.kind === 'legacy' && <View style={s.card}><Text style={s.copy}>This classroom code needs a session number. Ask your faculty member for it.</Text>
       <Text style={s.label}>Session number</Text><TextInput accessibilityLabel="Session number" style={s.input} value={session}
         keyboardType="number-pad" maxLength={10} onChangeText={setSession}/>
@@ -122,6 +158,8 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
       <Text style={s.copy}>{screen.kind === 'present' ? 'Your attendance was recorded as present.' : 'Your QR was accepted. Your check-in is awaiting faculty review.'}</Text>
       <View style={s.row}><Text style={s.label}>Session</Text><Text style={s.value}>#{screen.session}</Text></View>
       <View style={s.row}><Text style={s.label}>Attempt recorded</Text><Text style={s.value}>{new Date(screen.at).toLocaleString()}</Text></View>
+      {screen.kind === 'pending' && <NativeEvidence base={base} auth={auth} session={screen.session} expire={expire}
+        onPresent={() => set({ ...screen, kind: 'present' })}/>}
       <Button label="Done" onPress={() => set({ kind: 'ready' })}/></View>}
     {screen.kind === 'rescan' && <View style={s.card}><Text style={s.copy}>This QR is expired or invalid for session #{screen.session}. Your attempt was saved for faculty review.</Text>
       <Button label="Rescan classroom QR" onPress={start}/></View>}
@@ -159,6 +197,7 @@ const s = StyleSheet.create({
   button: { backgroundColor: ink, borderRadius: 9, paddingHorizontal: 18, minHeight: 50, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 6 },
   buttonText: { color: '#FFF', fontWeight: '600', fontSize: 16 }, arrow: { color: accent, fontSize: 21 },
   warning: { color: '#8E371B', fontSize: 15 }, copy: { fontSize: 17, lineHeight: 25, color: ink }, value: { color: ink, fontSize: 15, flexShrink: 1, textAlign: 'right' },
+  subject: { borderTopWidth: 1, borderColor: "#D0DACF", paddingTop: 12, gap: 4 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderTopWidth: 1, borderColor: '#D0DACF', paddingTop: 12, gap: 12 },
   scanCard: { backgroundColor: '#DAE8D4', padding: 24, borderRadius: 18, gap: 14 }, scanTitle: { color: ink, fontSize: 22, fontWeight: '600' },
   scanSymbol: { borderWidth: 2, borderColor: ink, borderRadius: 12, width: 54, height: 54, alignItems: 'center', justifyContent: 'center' },
