@@ -104,6 +104,7 @@ def post(client, path, payload):
 
 def test_admin_login_and_role_enforcement(client):
     payload = {"name": "Test Department"}
+    assert client.get("admin/sections").status_code == 401
     assert client.post("departments", json=payload).status_code == 401
     client.headers.update(login(client, ADMIN, PASSWORD))
     assert client.get("auth/me").json()["roles"] == ["admin"]
@@ -112,6 +113,7 @@ def test_admin_login_and_role_enforcement(client):
                    "employee_code": "TEST-F", "full_name": "Test Faculty"})
     client.headers.update(activated_login(client, faculty))
     assert client.get("auth/me").json()["roles"] == ["faculty"]
+    assert client.get("admin/sections").status_code == 403
     assert client.post("departments", json={"name": "Another Department"}).status_code == 403
 
 
@@ -140,7 +142,11 @@ def preview(client, request):
 
 
 def test_preview_creates_no_students(client, database, preview):
-    batch, _ = preview
+    batch, section = preview
+    sections = client.get("admin/sections")
+    assert sections.headers["Cache-Control"] == "no-store"
+    assert sections.json() == [{"id": section, "name": "Test Section", "branch": "T",
+                               "semester": 1, "academic_year": "Test Year"}]
     detail = client.get(f"admin/roster-imports/{batch}").json()
     assert detail["status"] == "preview"
     assert [(r["enrollment_number"], r["full_name"]) for r in detail["rows"]] == ROWS

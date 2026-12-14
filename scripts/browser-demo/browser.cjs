@@ -76,6 +76,8 @@ async function run() {
     await expect(receipt).toBeVisible();
     console.log('PASS: the student scanner read the faculty display and showed Pending review.');
     await faculty.bringToFront();
+    require('node:child_process').execFileSync(path.resolve('backend/.venv/bin/python'),
+      [path.join(__dirname, 'fixtures.py'), 'verified-check-in'], {stdio: 'inherit'});
     await faculty.getByRole('button', {name: 'Close class', exact: true}).click();
     await faculty.getByRole('button', {name: 'Confirm close'}).click();
     await faculty.getByRole('button', {name: 'Review attendance'}).click();
@@ -83,6 +85,9 @@ async function run() {
     const noShow = faculty.getByRole('article').filter({hasText:'DEMO-02'});
     await expect(attempted).toContainText('Pending review');
     await expect(attempted).toContainText('Verified evidence: QR');
+    const verified = faculty.getByRole('article').filter({hasText:'DEMO-03'});
+    await expect(verified).toContainText('Present');
+    await expect(verified).toContainText('Verified evidence: QR, BLE, device');
     await expect(noShow).toContainText('Absent');
     await expect(noShow).toContainText('No-show · no check-in attempt recorded');
     await noShow.getByRole('button', {name:'Change attendance'}).click();
@@ -94,7 +99,7 @@ async function run() {
     console.log('PASS: faculty closed the class and corrected the synthetic no-show to Present.');
     await faculty.getByRole('button', {name: /Class sessions/}).click();
     await faculty.getByRole('button', {name: 'Attendance history and reports'}).click();
-    await expect(faculty.getByText('1 student above 75%')).toBeVisible();
+    await expect(faculty.getByText('2 students above 75%')).toBeVisible();
     await faculty.getByLabel('Through date (UTC)').fill('2000-01-01');
     await expect(faculty.getByText('No closed sessions match these dates.')).toBeVisible();
     await faculty.getByLabel('Through date (UTC)').fill('');
@@ -105,6 +110,7 @@ async function run() {
     const csv = await require('node:fs/promises').readFile(await file.path(), 'utf8');
     expect(csv).toMatch(/"DEMO-01",[^\n]*"PENDING_REVIEW"/);
     expect(csv).toMatch(/"DEMO-02",[^\n]*"PRESENT"/);
+    expect(csv).toMatch(/"DEMO-03",[^\n]*"PRESENT"/);
     expect(csv).not.toContain('Instructor observed');
     await student.bringToFront();
     await student.getByRole('button', {name: /^Done/}).click();
@@ -116,6 +122,7 @@ async function run() {
     await student.getByRole('button', {name: /^My attendance report/}).click();
     await expect(student.getByText('100% attendance', {exact:true}).first()).toBeVisible();
     console.log('PASS: faculty filtered history and downloaded one roster; each student saw their own corrected or pending semester report.');
+    await require('./admin-roster.cjs').verifyAdminRoster(faculty, signIn, expect);
   } finally {
     await browser.close();
   }
