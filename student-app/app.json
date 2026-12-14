@@ -5,8 +5,26 @@
     "version": "0.1.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
-    "ios": { "bundleIdentifier": "org.approve.student" },
-    "android": { "package": "org.approve.student", "blockedPermissions": ["android.permission.RECORD_AUDIO"] },
-    "plugins": [["expo-camera", { "cameraPermission": "Scan the classroom QR code to check in.", "recordAudioAndroid": false }]]
+    "ios": {
+      "bundleIdentifier": "org.approve.student",
+      "infoPlist": {
+        "NSBluetoothAlwaysUsageDescription": "Scan the classroom room-anchor broadcast when you add room evidence."
+      }
+    },
+    "android": {
+      "package": "org.approve.student",
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Scan the classroom QR code to check in.",
+          "recordAudioAndroid": false
+        }
+      ]
+    ]
   }
 }
