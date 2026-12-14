@@ -1,6 +1,7 @@
 """Set APPROVE_TEST_DATABASE_URL to a disposable PostgreSQL database to run."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import csv
 import io
 import json
 import os
@@ -312,7 +313,7 @@ def test_faculty_workspace_lists_only_own_classes(client, database, teaching):
     assert response.headers["Cache-Control"] == "no-store"
     data = response.json()
     assert data["assignments"] == [{"id": start["assignment_id"], "code": "TEST", "subject": "Test subject",
-                                    "section": "Test Section", "semester": 1}]
+                                    "section": "Test Section", "semester": 1, "academic_year": "Test Year"}]
     assert data["rooms"] == [{"id": start["room_id"], "name": "Test room", "building": None}]
     assert data["sessions"] == [{"id": opened["id"], **start}]
     assert data["recent_closed"] == []
@@ -1308,3 +1309,126 @@ def test_review_concurrent_decisions(client, teaching, database):
     with database() as db:
         assert db.get(AttendanceOutcome, (sid, student_id)).status == winner["status"]
         assert db.query(AuditLog).filter_by(action="attendance.review").count() == 1
+
+
+@pytest.mark.parametrize("preview", [ROWS + [("TEST-03", "Test Three"), ("TEST-04", "Test Four")]], indirect=True)
+def test_closed_attendance_reporting(client, teaching, database):
+    start = teaching["start"]
+    other = post(client, "admin/faculty", {"username": "report-other", "employee_code": "R2", "full_name": "Other"})
+    outsider = activated_login(client, other)
+    teacher, student = teaching["teacher"], teaching["student"]
+    pending_student = activated_login(client, teaching["accounts"][3])
+    own = "student/attendance-report"
+    base = f"faculty/assignments/{start['assignment_id']}"
+    assert client.get(own, headers=student).json() == []
+    assert client.get(own, headers=teacher).status_code == 403
+    assert client.get(base + "/history", headers=outsider).status_code == 404
+    assert client.get(base + "/attendance-summary", headers=student).status_code == 403
+    assert client.get(base + "/attendance-summary", headers=outsider).status_code == 404
+
+    instant = datetime(2030, 1, 1, tzinfo=timezone.utc)
+    statuses = ["PPPAA", "PPPAX", "PPPPA", "XXXXX"]
+    with database() as db:
+        students = db.query(Student).order_by(Student.enrollment_number).all()
+        students[0].full_name = ' \t=1+1,"test"'
+        ids = [s.id for s in students]
+        sessions = []
+        for day in range(6):
+            date = instant + timedelta(days=day)
+            row = AttendanceSession(**start, started_at=date, closed_at=date if day < 5 else None)
+            db.add(row)
+            db.flush()
+            sessions.append(row.id)
+            for sid, sequence in zip(ids, statuses):
+                db.add(SessionParticipant(session_id=row.id, student_id=sid))
+                db.flush()
+                status = sequence[day] if day < 5 else "P"
+                # Include an unclassified legacy snapshot row.
+                if day == 4 and sid == ids[3]:
+                    continue
+                db.add(AttendanceOutcome(session_id=row.id, student_id=sid, version=0,
+                                         status={"P": "PRESENT", "A": "ABSENT", "X": "PENDING_REVIEW"}[status]))
+        db.query(Enrollment).update({Enrollment.is_active: False})
+        db.commit()
+
+    summary = client.get(base + "/attendance-summary", headers=teacher)
+    assert summary.headers["cache-control"] == "no-store"
+    assert summary.json() == {"students": 4, "above_60": 2, "above_75": 1, "no_decisions": 1, "pending_sessions": 6}
+    report = client.get(own, headers=student, params={"student_id": ids[3]}).json()
+    assert len(report) == 1
+    assert (report[0]["semester_id"], report[0]["percentage"], report[0]["pending"]) == (teaching["semester_id"], 60, 0)
+    assert report[0]["subjects"] == [{"subject_id": teaching["assignment"]["subject_id"], "subject": "Test subject",
+                                      "code": "TEST", "present": 3, "absent": 2, "pending": 0, "percentage": 60}]
+    pending = client.get(own, headers=pending_student).json()[0]
+    assert pending["percentage"] is None and pending["pending"] == 5 and pending["absent"] == 0
+    history = base + "/history"
+    assert [s["id"] for s in client.get(history, headers=teacher).json()["sessions"]] == sessions[:5][::-1]
+    filtered = client.get(history, headers=teacher, params={"from_date": "2030-01-03", "to_date": "2030-01-03"})
+    assert [s["id"] for s in filtered.json()["sessions"]] == [sessions[2]]
+    assert client.get(history, headers=teacher, params={"from_date": "2030-02-01", "to_date": "2030-01-01"}).status_code == 422
+    def export(sid, headers):
+        return client.get(f"faculty/sessions/{sid}/attendance.csv", headers=headers)
+    assert export(sessions[-1], teacher).status_code == 409
+    assert export(sessions[0], outsider).status_code == 404
+    assert export(sessions[0], student).status_code == 403
+    result = export(sessions[4], teacher)
+    assert result.headers["cache-control"] == "no-store"
+    assert result.headers["content-disposition"] == f'attachment; filename="attendance-{sessions[4]}.csv"'
+    rows = list(csv.reader(io.StringIO(result.text)))
+    assert rows[0] == ["Enrollment number", "Student name", "Attendance"]
+    assert rows[1] == ["TEST-01", "'  =1+1,\"test\"", "ABSENT"]
+    assert rows[-1][-1] == "PENDING_REVIEW"
+    correction = {"status": "PRESENT", "reason": "Synthetic correction", "expected_version": 0}
+    assert client.post(f"faculty/sessions/{sessions[4]}/review/{ids[0]}", json=correction, headers=teacher).status_code == 200
+    assert client.get(own, headers=student).json()[0]["percentage"] == 80
+    assert client.get(base + "/attendance-summary", headers=teacher).json()["above_75"] == 2
+
+
+def test_reports_separate_classes_and_semesters(client, teaching, database):
+    from app.db import AcademicYear, Semester, Subject
+
+    teacher, student = teaching["teacher"], teaching["student"]
+    with database() as db:
+        original = db.get(TeachingAssignment, teaching["start"]["assignment_id"])
+        first = db.get(Section, original.section_id)
+        year = db.get(AcademicYear, db.get(Semester, first.semester_id).academic_year_id)
+        next_term = Semester(number=2, academic_year_id=year.id)
+        subject = Subject(branch_id=first.branch_id, name="Second subject", code="TEST2")
+        db.add_all([next_term, subject])
+        db.flush()
+        other_section = Section(branch_id=first.branch_id, semester_id=next_term.id, name="Other")
+        db.add(other_section)
+        db.flush()
+        second = TeachingAssignment(faculty_id=original.faculty_id, section_id=first.id, subject_id=subject.id)
+        later = TeachingAssignment(faculty_id=original.faculty_id, section_id=other_section.id, subject_id=subject.id)
+        db.add_all([second, later])
+        db.flush()
+        student_id = db.query(Student.id).filter_by(user_id=teaching["accounts"][0]["user_id"]).scalar()
+        instant = datetime(2030, 1, 1, tzinfo=timezone.utc)
+        session_ids = []
+        for assignment, statuses in [(original, ["PRESENT"] * 26), (second, ["ABSENT"]), (later, ["PENDING_REVIEW"])]:
+            for status in statuses:
+                session = AttendanceSession(assignment_id=assignment.id, room_id=teaching["start"]["room_id"],
+                                            started_at=instant, closed_at=instant, topic="Reporting fixture")
+                db.add(session)
+                db.flush()
+                db.add(SessionParticipant(session_id=session.id, student_id=student_id))
+                db.flush()
+                db.add(AttendanceOutcome(session_id=session.id, student_id=student_id, status=status, version=0))
+                if assignment == original:
+                    session_ids.append(session.id)
+        original_id, second_id = original.id, second.id
+        db.commit()
+
+    reports = client.get("student/attendance-report", headers=student).json()
+    later_report, first_report = reports
+    assert later_report["semester"] == 2 and later_report["percentage"] is None
+    assert first_report["semester"] == 1 and first_report["percentage"] == 96.3
+    assert [s["percentage"] for s in first_report["subjects"]] == [100, 0]
+    base = f"faculty/assignments/{original_id}"
+    page = client.get(base + "/history", headers=teacher).json()
+    assert [s["id"] for s in page["sessions"]] == session_ids[1:][::-1]
+    last = client.get(base + "/history", headers=teacher, params={"before_id": page["next_before_id"]}).json()
+    assert [s["id"] for s in last["sessions"]] == session_ids[:1] and last["next_before_id"] is None
+    assert client.get(base + "/attendance-summary", headers=teacher).json()["above_75"] == 1
+    assert client.get(f"faculty/assignments/{second_id}/attendance-summary", headers=teacher).json()["above_60"] == 0

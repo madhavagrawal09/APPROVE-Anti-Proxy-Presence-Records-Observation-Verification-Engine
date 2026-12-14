@@ -4,6 +4,7 @@ import '@fontsource/dm-sans/400.css';
 import '@fontsource/dm-sans/600.css';
 import './style.css';
 import { signIn, type Account, type ClassSession } from './api';
+import { History } from './History';
 import { Review } from './Review';
 import { Display } from './Display';
 
@@ -68,6 +69,7 @@ function Classroom({ account }: { account: Account }) {
   const [active, setActive] = useState<ClassSession | null>(null);
   const [closed, setClosed] = useState<ClassSession | null>(null);
   const [review, setReview] = useState<ClassSession | null>(null);
+  const [history, setHistory] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [unknown, setUnknown] = useState(false);
@@ -144,6 +146,7 @@ function Classroom({ account }: { account: Account }) {
     }
   }
   if (review) return <Review account={account} session={review} onBack={() => setReview(null)} />;
+  if (history) return <History account={account} onBack={() => setHistory(false)} onReview={setReview} />;
   const assignment = workspace.assignments.find((a) => a.id === active?.assignment_id);
   const room = workspace.rooms.find((r) => r.id === active?.room_id);
   return (
@@ -262,6 +265,7 @@ function Classroom({ account }: { account: Account }) {
             </button>
             <section className="recent">
               <h2>Recent closed classes</h2>
+              <button className="secondary" onClick={() => setHistory(true)}>Attendance history and reports</button>
               {workspace.recent_closed.length ? (
                 <p>Open a private roster after you stop sharing your screen.</p>
               ) : (

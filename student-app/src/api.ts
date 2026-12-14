@@ -1,3 +1,8 @@
+export type AttendanceTotals = { present: number; absent: number; pending: number; percentage: number | null };
+export type SemesterReport = AttendanceTotals & {
+  semester_id: number; semester: number; academic_year: string;
+  subjects: (AttendanceTotals & {subject_id: number; subject: string; code: string})[];
+};
 export type Scan = { session: string | null; proof: string };
 export type Auth = { username: string; access: string; refresh?: string };
 export type CheckIn =
@@ -108,5 +113,11 @@ export function studentApi(base: string) {
     return confirmEvidence(auth, session, {device_proof: {challenge, signature_hex: signature}}, 'device_verified_at');
   }
 
-  return { signIn, signOut, checkIn, addRoom, addDevice };
+  async function attendanceReport(auth: Auth): Promise<SemesterReport[]> {
+    const {status, data} = await request('/student/attendance-report', auth.access);
+    if (status === 401) throw new SignInRequired('Your sign-in expired. Sign in again.');
+    if (status !== 200) throw new Error('Could not load your attendance report.');
+    return data;
+  }
+  return { signIn, signOut, checkIn, addRoom, addDevice, attendanceReport };
 }

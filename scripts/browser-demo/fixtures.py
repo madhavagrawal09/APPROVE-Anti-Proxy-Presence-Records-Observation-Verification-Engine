@@ -42,7 +42,7 @@ def seed(api):
     workbook.save(buffer)
     batch = post("admin/roster-imports/preview", params={"section_id": section["id"]}, files={"file": ("demo.xlsx", buffer.getvalue())})
     accounts = post(f"admin/roster-imports/{batch['import_id']}/confirm")["accounts"]
-    for account in [teacher, next(a for a in accounts if a["username"] == "DEMO-01")]:
+    for account in [teacher, *accounts]:
         code = post(f"admin/users/{account['user_id']}/activation")["code"]
         post("auth/activate", json={"code": code, "new_password": password})
 

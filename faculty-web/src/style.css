@@ -271,3 +271,14 @@ form > button {
   border: 1px solid #a8baae;
   border-radius: 7px;
 }
+
+.thresholds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px 40px;
+}
+.thresholds strong {
+  display: block;
+  font-size: 2rem;
+  font-variant-numeric: tabular-nums;
+}

@@ -48,6 +48,7 @@ async function run() {
     // Keep demo credentials and QR evidence on the three rehearsal origins.
     const origins = ['http://127.0.0.1:5173', 'http://127.0.0.1:8081', 'http://127.0.0.1:8765'];
     for (const page of [faculty, student]) {
+      page.setDefaultTimeout(20000);
       await page.route(/^https?:/, route => origins.includes(new URL(route.request().url()).origin)
         ? route.continue() : route.abort());
     }
@@ -91,6 +92,30 @@ async function run() {
     await expect(noShow).toContainText('Present');
     await expect(noShow).toContainText('Instructor observed the synthetic lab exercise.');
     console.log('PASS: faculty closed the class and corrected the synthetic no-show to Present.');
+    await faculty.getByRole('button', {name: /Class sessions/}).click();
+    await faculty.getByRole('button', {name: 'Attendance history and reports'}).click();
+    await expect(faculty.getByText('1 student above 75%')).toBeVisible();
+    await faculty.getByLabel('Through date (UTC)').fill('2000-01-01');
+    await expect(faculty.getByText('No closed sessions match these dates.')).toBeVisible();
+    await faculty.getByLabel('Through date (UTC)').fill('');
+    const downloaded = faculty.waitForEvent('download');
+    await faculty.getByRole('button', {name: 'Download CSV'}).click();
+    const file = await downloaded;
+    expect(file.suggestedFilename()).toMatch(/^attendance-\d+\.csv$/);
+    const csv = await require('node:fs/promises').readFile(await file.path(), 'utf8');
+    expect(csv).toMatch(/"DEMO-01",[^\n]*"PENDING_REVIEW"/);
+    expect(csv).toMatch(/"DEMO-02",[^\n]*"PRESENT"/);
+    expect(csv).not.toContain('Instructor observed');
+    await student.bringToFront();
+    await student.getByRole('button', {name: /^Done/}).click();
+    await student.getByRole('button', {name: /^My attendance report/}).click();
+    await expect(student.getByText('No decided sessions', {exact:true}).first()).toBeVisible();
+    await expect(student.getByText('0 present · 0 absent · 1 pending').first()).toBeVisible();
+    await student.getByRole('button', {name: 'Sign out'}).click();
+    await signIn(student, 'http://127.0.0.1:8081', 'DEMO-02');
+    await student.getByRole('button', {name: /^My attendance report/}).click();
+    await expect(student.getByText('100% attendance', {exact:true}).first()).toBeVisible();
+    console.log('PASS: faculty filtered history and downloaded one roster; each student saw their own corrected or pending semester report.');
   } finally {
     await browser.close();
   }

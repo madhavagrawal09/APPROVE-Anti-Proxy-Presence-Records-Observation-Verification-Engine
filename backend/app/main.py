@@ -1,9 +1,9 @@
-from datetime import datetime,timedelta,timezone
+from datetime import date, datetime, time, timedelta, timezone
 import json
 import secrets
 import jwt
 from fastapi import FastAPI,Request,Depends,HTTPException,UploadFile,File
-from fastapi import Response
+from fastapi import Query, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse
@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.core import settings,hash_password,verify_password,new_refresh_token,hash_token,access_token,decode_access
 from app.db import *
+from app import reports
 from app.device import public_key, valid_signature
 from app.ble import advertisement
 from app.session_qr import display_payload
@@ -366,10 +367,12 @@ def my_assignments(profile: Faculty = Depends(faculty_profile), db: Session = De
 @app.get(cfg.api_v1_prefix + "/faculty/workspace")
 def faculty_workspace(response: Response, profile: Faculty = Depends(faculty_profile), db: Session = Depends(get_db)):
     assignments = (select(TeachingAssignment.id, Subject.code, Subject.name.label("subject"),
-                          Section.name.label("section"), Semester.number.label("semester"))
+                          Section.name.label("section"), Semester.number.label("semester"),
+                          AcademicYear.label.label("academic_year"))
                    .join(Subject, Subject.id == TeachingAssignment.subject_id)
                    .join(Section, Section.id == TeachingAssignment.section_id)
                    .join(Semester, Semester.id == Section.semester_id)
+                   .join(AcademicYear, AcademicYear.id == Semester.academic_year_id)
                    .where(TeachingAssignment.faculty_id == profile.id).order_by(Subject.code, Section.name))
     rooms = select(Room.id, Room.name, Room.building).order_by(Room.name)
     sessions = (select(AttendanceSession.id, AttendanceSession.topic, AttendanceSession.assignment_id,
@@ -807,3 +810,56 @@ def review_attendance(student_id: int, data: ReviewDecision, session: Attendance
     receipt = decision_record(outcome)
     db.commit()
     return receipt
+
+
+@app.get(cfg.api_v1_prefix + "/student/attendance-report")
+def my_attendance_report(response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    student_id = db.scalar(select(Student.id).where(Student.user_id == user.id))
+    if student_id is None or "student" not in roles(db, user.id):
+        raise HTTPException(403, "Student role required")
+    response.headers["Cache-Control"] = "no-store"
+    return reports.student_semesters(db, student_id)
+
+
+def owned_assignment(assignment_id: int, profile: Faculty = Depends(faculty_profile), db: Session = Depends(get_db)):
+    assignment = db.scalar(select(TeachingAssignment).where(TeachingAssignment.id == assignment_id,
+                                                            TeachingAssignment.faculty_id == profile.id))
+    if assignment is None:
+        raise HTTPException(404, "Class not found")
+    return assignment
+
+
+@app.get(cfg.api_v1_prefix + "/faculty/assignments/{assignment_id}/attendance-summary")
+def class_summary(response: Response, assignment: TeachingAssignment = Depends(owned_assignment),
+                  db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    return reports.class_thresholds(db, assignment.id)
+
+
+@app.get(cfg.api_v1_prefix + "/faculty/assignments/{assignment_id}/history")
+def class_history(response: Response, assignment: TeachingAssignment = Depends(owned_assignment),
+                  from_date: date | None = None, to_date: date | None = None,
+                  before_id: int | None = Query(None, gt=0), db: Session = Depends(get_db)):
+    if from_date and to_date and from_date > to_date:
+        raise HTTPException(422, "Start date must precede or match the end date")
+    query = select(AttendanceSession).where(AttendanceSession.assignment_id == assignment.id,
+                                            AttendanceSession.closed_at.is_not(None))
+    if from_date:
+        query = query.where(AttendanceSession.started_at >= datetime.combine(from_date, time.min, timezone.utc))
+    if to_date:
+        query = query.where(AttendanceSession.started_at <= datetime.combine(to_date, time.max, timezone.utc))
+    if before_id:
+        query = query.where(AttendanceSession.id < before_id)
+    rows = db.scalars(query.order_by(AttendanceSession.id.desc()).limit(26)).all()
+    response.headers["Cache-Control"] = "no-store"
+    return {"sessions": [{"id": s.id, "topic": s.topic, "assignment_id": s.assignment_id, "room_id": s.room_id,
+                          "started_at": review_time(s.started_at), "closed_at": review_time(s.closed_at)}
+                         for s in rows[:25]], "next_before_id": rows[24].id if len(rows) > 25 else None}
+
+
+@app.get(cfg.api_v1_prefix + "/faculty/sessions/{session_id}/attendance.csv")
+def export_attendance(session: AttendanceSession = Depends(owned_session), db: Session = Depends(get_db)):
+    if session.closed_at is None:
+        raise HTTPException(409, "Close the session before exporting attendance")
+    return Response(reports.session_csv(db, session.id), media_type="text/csv", headers={
+        "Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="attendance-{session.id}.csv"'})
