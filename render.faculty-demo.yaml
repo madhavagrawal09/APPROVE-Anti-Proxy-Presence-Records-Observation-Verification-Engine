@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: approve-faculty-demo
+    runtime: static
+    branch: main
+    rootDir: faculty-web
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    autoDeployTrigger: "off"
+    envVars:
+      - key: NODE_VERSION
+        value: 24.x
+    routes:
+      - type: rewrite
+        source: /api/v1/*
+        destination: https://approve-anti-proxy-presence-records.onrender.com/api/v1/*
+      - type: rewrite
+        source: /*
+        destination: /index.html
