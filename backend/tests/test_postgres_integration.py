@@ -642,6 +642,62 @@ def test_activation_lifecycle(client, database, monkeypatch):
     assert client.post(path).status_code == 403
 
 
+def test_imported_student_activation_by_enrollment(client, preview):
+    batch, _ = preview
+    account = client.post(f"admin/roster-imports/{batch}/confirm").json()["accounts"][0]
+    payload = {"enrollment_number": account["username"]}
+    path = "admin/student-activations"
+    admin_headers = dict(client.headers)
+    client.headers.pop("Authorization")
+    assert client.post(path, json=payload).status_code == 401
+    assert client.post("auth/login", json={"username": account["username"], "password": PASSWORD}).status_code == 401
+    assert client.post(path, headers=admin_headers, json={"enrollment_number": "missing"}).status_code == 404
+    issued = client.post(path, headers=admin_headers, json=payload)
+    assert issued.status_code == 200 and issued.headers["Cache-Control"] == "no-store"
+    assert issued.json()["user_id"] == account["user_id"]
+    redemption = {"code": issued.json()["code"], "new_password": PASSWORD}
+    assert client.post("auth/activate", json=redemption).status_code == 200
+    assert client.post("auth/activate", json=redemption).status_code == 400
+    student = login(client, account["username"], PASSWORD)
+    assert client.get("auth/me", headers=student).json()["roles"] == ["student"]
+    assert client.post(path, headers=student, json=payload).status_code == 403
+    assert client.post(path, headers=admin_headers, json=payload).status_code == 404
+
+
+def test_student_device_request_needs_admin_approval_and_does_not_replace_device(client, preview):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    batch, _ = preview
+    account = client.post(f"admin/roster-imports/{batch}/confirm").json()["accounts"][0]
+    admin_headers = dict(client.headers)
+    student_headers = activated_login(client, account)
+    def make_key():
+        return ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+            serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint).hex()
+    key = {"public_key_hex": make_key()}
+    other = {"public_key_hex": make_key()}
+    request_path, queue = "student/device-enrollment", "admin/device-enrollments"
+    assert client.post(request_path, json=key).status_code == 403
+    assert client.post(request_path, headers=student_headers, json={"public_key_hex": "04" + "0" * 128}).status_code == 422
+    first = client.post(request_path, headers=student_headers, json=key)
+    assert first.status_code == 200 and first.json()["status"] == "PENDING"
+    assert client.post(request_path, headers=student_headers, json=key).json() == first.json()
+    assert client.post(request_path, headers=student_headers, json=other).status_code == 409
+    assert client.get(queue, headers=student_headers).status_code == 403
+    pending = client.get(queue, headers=admin_headers).json()
+    assert len(pending) == 1 and pending[0]["fingerprint"] == first.json()["fingerprint"]
+    assert "public_key" not in pending[0]
+    path = f"{queue}/{pending[0]['id']}/decision"
+    approval = {"fingerprint": pending[0]["fingerprint"], "decision": "approve"}
+    assert client.post(path, headers=student_headers, json=approval).status_code == 403
+    assert client.post(path, headers=admin_headers, json={**approval, "fingerprint": "0"*64}).status_code == 409
+    assert client.post(path, headers=admin_headers, json=approval).json()["status"] == "BOUND"
+    assert client.get(queue, headers=admin_headers).json() == []
+    assert client.post(request_path, headers=student_headers, json=key).json()["status"] == "BOUND"
+    assert client.post(request_path, headers=student_headers, json=other).status_code == 409
+
+
 def test_activation_disabled_and_throttled(client, database, monkeypatch):
     from app.main import cfg
     client.headers.update(login(client, ADMIN, PASSWORD))

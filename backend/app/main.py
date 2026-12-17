@@ -185,6 +185,20 @@ def issue_activation(user_id: int, response: Response, actor: User = Depends(adm
     return {"user_id": user_id, "code": code, "expires_at": deadline}
 
 
+class StudentActivationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enrollment_number: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+
+
+@app.post(cfg.api_v1_prefix + "/admin/student-activations")
+def issue_student_activation(data: StudentActivationRequest, response: Response,
+                             actor: User = Depends(admin), db: Session = Depends(get_db)):
+    user_id = db.scalar(select(Student.user_id).where(Student.enrollment_number == data.enrollment_number))
+    if user_id is None:
+        raise HTTPException(404, "Eligible account not found")
+    return issue_activation(user_id, response, actor, db)
+
+
 @app.post(cfg.api_v1_prefix + "/auth/activate")
 def activate(data: Activation, request: Request, db: Session = Depends(get_db)):
     peer = request.client.host if request.client else "unknown"
@@ -528,25 +542,113 @@ class DeviceRegistration(BaseModel):
     public_key_hex: str = Field(pattern=r"^04[0-9a-f]{128}$", max_length=130)
 
 
-@app.post(cfg.api_v1_prefix + "/admin/students/{student_id}/devices")
-def register_device(student_id: int, data: DeviceRegistration, actor: User = Depends(admin), db: Session = Depends(get_db)):
-    consume(db, 60, [("device_register", str(actor.id), 30)])
-    if not db.get(Student, student_id):
-        raise HTTPException(404, "Student not found")
+def validate_device_key(key: str):
     try:
-        public_key(data.public_key_hex)
+        public_key(key)
     except ValueError:
         raise HTTPException(422, "Invalid P-256 public key") from None
-    device = StudentDevice(student_id=student_id, public_key=data.public_key_hex)
+
+
+def save_device(db: Session, student_id: int, key: str, actor_id: int):
+    device = StudentDevice(student_id=student_id, public_key=key)
     db.add(device)
     try:
         db.flush()
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, "Device registration conflicts with an existing registration") from None
-    db.add(AuditLog(actor_user_id=actor.id, action="device.register", entity_type="student_device", entity_id=str(device.id)))
-    db.commit()
+    db.add(AuditLog(actor_user_id=actor_id, action="device.register", entity_type="student_device", entity_id=str(device.id)))
     return {"id": device.id, "student_id": student_id}
+
+
+@app.post(cfg.api_v1_prefix + "/admin/students/{student_id}/devices")
+def register_device(student_id: int, data: DeviceRegistration, actor: User = Depends(admin), db: Session = Depends(get_db)):
+    consume(db, 60, [("device_register", str(actor.id), 30)])
+    if not db.get(Student, student_id, with_for_update=True):
+        raise HTTPException(404, "Student not found")
+    validate_device_key(data.public_key_hex)
+    result = save_device(db, student_id, data.public_key_hex, actor.id)
+    db.query(StudentDeviceRequest).filter_by(student_id=student_id).delete()
+    db.commit()
+    return result
+
+
+@app.post(cfg.api_v1_prefix + "/student/device-enrollment")
+def request_device(data: DeviceRegistration, response: Response, user: User = Depends(current_user),
+                   db: Session = Depends(get_db)):
+    if "student" not in roles(db, user.id):
+        raise HTTPException(403, "Student role required")
+    consume(db, 60, [("device_enrollment", str(user.id), 12)])
+    validate_device_key(data.public_key_hex)
+    student_id = db.scalar(select(Student.id).where(Student.user_id == user.id).with_for_update())
+    if student_id is None:
+        raise HTTPException(404, "Student not found")
+    response.headers["Cache-Control"] = "no-store"
+    fingerprint = hash_token(data.public_key_hex)
+    device = active_device(db, student_id)
+    if device:
+        if device.public_key != data.public_key_hex:
+            raise HTTPException(409, "Another device is already bound")
+        return {"status": "BOUND", "fingerprint": fingerprint}
+    pending = db.scalar(select(StudentDeviceRequest).where(StudentDeviceRequest.student_id == student_id))
+    if pending and pending.public_key != data.public_key_hex:
+        raise HTTPException(409, "A different device request is already pending")
+    if not pending:
+        pending = StudentDeviceRequest(student_id=student_id, public_key=data.public_key_hex)
+        db.add(pending)
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(409, "Another device request is already pending") from None
+        db.add(AuditLog(actor_user_id=user.id, action="device.request", entity_type="student_device_request",
+                        entity_id=str(pending.id)))
+    db.commit()
+    return {"status": "PENDING", "fingerprint": fingerprint}
+
+
+@app.get(cfg.api_v1_prefix + "/admin/device-enrollments")
+def device_enrollments(response: Response, actor: User = Depends(admin), db: Session = Depends(get_db)):
+    found = db.execute(select(StudentDeviceRequest, Student.enrollment_number, Student.full_name)
+                       .join(Student, Student.id == StudentDeviceRequest.student_id)
+                       .order_by(StudentDeviceRequest.id).limit(100)).all()
+    response.headers["Cache-Control"] = "no-store"
+    return [{"id": req.id, "enrollment_number": enrollment, "full_name": name,
+             "fingerprint": hash_token(req.public_key), "created_at": req.created_at}
+            for req, enrollment, name in found]
+
+
+class DeviceEnrollmentDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    decision: Literal["approve", "reject"]
+
+
+@app.post(cfg.api_v1_prefix + "/admin/device-enrollments/{request_id}/decision")
+def decide_device_enrollment(request_id: int, data: DeviceEnrollmentDecision, actor: User = Depends(admin),
+                             db: Session = Depends(get_db)):
+    consume(db, 60, [("device_register", str(actor.id), 30)])
+    student_id = db.scalar(select(StudentDeviceRequest.student_id).where(StudentDeviceRequest.id == request_id))
+    if student_id is None:
+        raise HTTPException(404, "Device request not found")
+    student = db.get(Student, student_id, with_for_update=True)
+    pending = db.get(StudentDeviceRequest, request_id, populate_existing=True)
+    if not pending or pending.student_id != student_id or hash_token(pending.public_key) != data.fingerprint:
+        raise HTTPException(409, "Device request changed. Refresh and review it again")
+    result = {}
+    if data.decision == "approve":
+        user = db.get(User, student.user_id)
+        state = db.get(CredentialState, student.user_id)
+        if not user or not user.is_active or user.must_change_password or (state and state.pending):
+            raise HTTPException(409, "The student account is not active")
+        if active_device(db, student_id):
+            raise HTTPException(409, "A device is already bound. Revoke it separately before approving a replacement")
+        result = save_device(db, student_id, pending.public_key, actor.id)
+    db.add(AuditLog(actor_user_id=actor.id, action="device.approve" if data.decision == "approve" else "device.reject",
+                    entity_type="student_device_request", entity_id=str(request_id)))
+    db.delete(pending)
+    db.commit()
+    return {**result, "status": "BOUND" if data.decision == "approve" else "REJECTED"}
 
 
 @app.post(cfg.api_v1_prefix + "/admin/devices/{device_id}/revoke")

@@ -49,6 +49,17 @@ export function studentApi(base: string) {
   async function signOut(auth: Auth) {
     if (auth.refresh) await request('/auth/logout', auth.access, { refresh_token: auth.refresh });
   }
+  async function activate(code: string, password: string) {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(code) || code.length !== 43)
+      throw new Error('Enter the activation code your administrator gave you.');
+    if ([...password].length < 12 || [...password].length > 128)
+      throw new Error('Choose a password with 12 to 128 characters.');
+    const {status, data} = await request('/auth/activate', undefined, {code, new_password: password});
+    if (status === 400) throw new Error('This code is invalid, expired, or already used. Ask your administrator for a new one.');
+    if (status === 429) throw new Error('Too many activation attempts. Wait a minute before trying again.');
+    if (status !== 200 || data?.message !== 'Account activated; sign in')
+      throw new Error('Activation could not be confirmed. Try signing in with the password you chose before requesting another code.');
+  }
   async function signIn(username: string, password: string): Promise<Auth> {
     const login = await request('/auth/login', undefined, { username, password });
     if (login.status === 401) throw new Error('Check your username and password.');
@@ -87,6 +98,17 @@ export function studentApi(base: string) {
     throw new Error('Evidence could not be confirmed. Your check-in remains recorded.');
   }
 
+  async function requestDeviceEnrollment(auth: Auth, publicKey: string): Promise<{ status: 'PENDING' | 'BOUND'; fingerprint: string }> {
+    if (!/^04[0-9a-f]{128}$/.test(publicKey) || publicKey.length !== 130) throw new Error('Device public key unavailable.');
+    const {status, data} = await request('/student/device-enrollment', auth.access, {public_key_hex: publicKey});
+    if (status === 401) throw new SignInRequired('Your sign-in expired. Sign in again.');
+    if (status === 409) throw new Error(typeof data?.detail === 'string' ? data.detail : 'Ask your administrator to review your device.');
+    if (status === 429) throw new Error('Wait a minute before checking device enrollment again.');
+    if (status !== 200 || !['PENDING','BOUND'].includes(data?.status) || !/^[0-9a-f]{64}$/.test(data?.fingerprint))
+      throw new Error('Device enrollment could not be confirmed. Try again or contact your administrator.');
+    return {status: data.status, fingerprint: data.fingerprint};
+  }
+
   async function confirmEvidence(auth: Auth, session: string, body: object, field: string) {
     const {status, data} = await request('/student/sessions/' + session + '/check-in', auth.access, body);
     if (status !== 200 || String(data.session_id) !== session || data.status !== 'PENDING_REVIEW' ||
@@ -119,5 +141,5 @@ export function studentApi(base: string) {
     if (status !== 200) throw new Error('Could not load your attendance report.');
     return data;
   }
-  return { signIn, signOut, checkIn, addRoom, addDevice, attendanceReport };
+  return { activate, signIn, signOut, checkIn, addRoom, addDevice, attendanceReport, requestDeviceEnrollment };
 }

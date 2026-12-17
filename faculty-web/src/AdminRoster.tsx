@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { ApiError, type AdminAccount, type RosterSection } from './api';
 
 type Row = { row: number; enrollment_number: string | null; full_name: string | null; email: string | null; errors: string[] };
@@ -7,6 +7,94 @@ type Receipt = { count: number; id: number };
 
 function sectionName(s: RosterSection) {
   return `${s.branch} · Section ${s.name} · Semester ${s.semester} · ${s.academic_year}`;
+}
+
+function StudentActivation({ account }: { account: AdminAccount }) {
+  const [enrollment, setEnrollment] = useState('');
+  const [issued, setIssued] = useState<{ enrollment: string; code: string; expires: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const lock = useRef(false);
+  async function generate(event: FormEvent) {
+    event.preventDefault();
+    const enrollment_number = enrollment.trim();
+    if (!enrollment_number || lock.current) return;
+    lock.current = true; setBusy(true); setIssued(null); setError('');
+    try {
+      const result = await account.read<{code: string; expires_at: string}>('admin/student-activations', {enrollment_number});
+      if (!/^[A-Za-z0-9_-]{43}$/.test(result.code) || !Number.isFinite(Date.parse(result.expires_at))) {
+        throw new Error('Invalid response');
+      }
+      setIssued({enrollment: enrollment_number, code: result.code, expires: result.expires_at});
+    } catch (e) {
+      setError(e instanceof ApiError && e.status === 404 ? 'No pending student account matches that enrollment number.' :
+        'Could not confirm activation-code issuance. Generate a new code to replace any earlier one.');
+    } finally { lock.current = false; setBusy(false); }
+  }
+  return <section className="card" aria-labelledby="student-activation">
+    <h2 id="student-activation">Activate a student</h2>
+    <p>Generate a one-time code for an imported student. Share it privately so they can choose their password. A new code replaces any previous code.</p>
+    <form onSubmit={generate}>
+      <label>Student enrollment number
+        <input value={enrollment} maxLength={80} required disabled={busy} autoComplete="off"
+          onChange={e => { setEnrollment(e.target.value); setIssued(null); setError(''); }}/>
+      </label>
+      <button disabled={busy || !enrollment.trim()}>{busy ? 'Generating…' : 'Generate activation code'}</button>
+    </form>
+    {error && <p role="alert">{error}</p>}
+    {issued && <>
+      <p role="status">Code for {issued.enrollment}. Expires {new Date(issued.expires).toLocaleString()}.</p>
+      <label>One-time activation code
+        <input value={issued.code} readOnly autoComplete="off" onFocus={event => event.currentTarget.select()}/>
+      </label>
+      <button onClick={() => setIssued(null)}>Hide code</button>
+    </>}
+  </section>;
+}
+
+type DeviceRequest = { id: number; enrollment_number: string; full_name: string; fingerprint: string; created_at: string };
+
+function DeviceApprovals({ account }: { account: AdminAccount }) {
+  const [rows, setRows] = useState<DeviceRequest[] | null>(null);
+  const [busy, setBusy] = useState(false), [selected, setSelected] = useState<number | null>(null);
+  const [notice, setNotice] = useState(''), [error, setError] = useState('');
+  const lock = useRef(false);
+  async function act(row?: DeviceRequest, decision?: 'approve' | 'reject') {
+    if (lock.current) return;
+    lock.current = true; setBusy(true); setError(''); setNotice('');
+    try {
+      if (row && decision) {
+        const result = await account.read<{status: string}>(`admin/device-enrollments/${row.id}/decision`,
+          {fingerprint: row.fingerprint, decision});
+        if (result.status !== (decision === 'approve' ? 'BOUND' : 'REJECTED')) throw new Error();
+        setRows(list => list?.filter(item => item.id !== row.id) ?? null);
+        setNotice(`${row.enrollment_number}: device request ${decision === 'approve' ? 'approved' : 'rejected'}.`);
+      }
+      setRows(await account.read<DeviceRequest[]>('admin/device-enrollments'));
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message + '. Refresh requests before taking another action.' :
+        'Could not confirm the latest status. Refresh requests before taking another action.');
+      setRows(null);
+    } finally { setSelected(null); lock.current = false; setBusy(false); }
+  }
+  return <section className="card" aria-labelledby="device-approvals">
+    <h2 id="device-approvals">Device binding requests</h2>
+    <p>Verify the student's identity and compare the fingerprint shown on their phone before approving.</p>
+    <button disabled={busy} onClick={() => void act()}>Refresh device requests</button>
+    {notice && <p role="status">{notice}</p>}
+    {error && <p role="alert">{error}</p>}
+    {rows?.length === 0 && <p>No pending device requests.</p>}
+    {rows?.map(row => <div key={row.id}>
+      <h3>{row.full_name} · {row.enrollment_number}</h3>
+      <p style={{overflowWrap:'anywhere'}}>Fingerprint: <code>{row.fingerprint}</code></p>
+      {selected === row.id ? <>
+        <p>Approve only if the fingerprint matches the student's phone.</p>
+        <button disabled={busy} onClick={() => void act(row, 'approve')}>Confirm device approval</button>
+        <button disabled={busy} onClick={() => setSelected(null)}>Cancel</button>
+      </> : <button disabled={busy} onClick={() => setSelected(row.id)}>Review for approval</button>}
+      <button disabled={busy} onClick={() => void act(row, 'reject')}>Reject request</button>
+    </div>)}
+  </section>;
 }
 
 export function AdminRoster({ account }: { account: AdminAccount }) {
@@ -105,5 +193,7 @@ export function AdminRoster({ account }: { account: AdminAccount }) {
           <button disabled={busy || !batch.rows.length || invalid > 0} onClick={confirm}>Confirm import</button>}
       </section>}
     </>}
+    <StudentActivation account={account}/>
+    <DeviceApprovals account={account}/>
   </main>;
 }

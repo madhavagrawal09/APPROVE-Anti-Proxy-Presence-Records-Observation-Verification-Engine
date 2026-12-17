@@ -3,7 +3,7 @@ import { ActivityIndicator, AppState, KeyboardAvoidingView, Linking, Platform, P
   StyleSheet, Text, TextInput, View } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { NativeEvidence } from './src/NativeEvidence';
+import { DeviceEnrollment, NativeEvidence } from './src/NativeEvidence';
 import { Auth, type AttendanceTotals, type SemesterReport, parseScan, SignInRequired, studentApi, validSession } from './src/api';
 
 const base = process.env.EXPO_PUBLIC_API_URL || (Platform.OS === 'android'
@@ -18,19 +18,54 @@ function Button({ label, onPress, disabled = false }: { label: string; onPress: 
   </Pressable>;
 }
 
+function Activate({ done }: {done: (activated: boolean) => void}) {
+  const [code, setCode] = useState(''), [password, setPassword] = useState(''), [confirm, setConfirm] = useState('');
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const lock = useRef(false);
+  async function submit() {
+    if (lock.current) return;
+    if (password !== confirm) { setError('The passwords don’t match.'); return; }
+    lock.current = true; setBusy(true); setError('');
+    try { await studentApi(base).activate(code.trim(), password); done(true); }
+    catch (err) { setError(message(err)); }
+    finally { lock.current = false; setBusy(false); }
+  }
+  return <>
+    <Text accessibilityRole="header" style={s.heading}>Activate your account</Text>
+    <Text style={s.intro}>Enter the one-time code from your administrator and choose a password.</Text>
+    <View style={s.card}>
+      <Text style={s.label}>Activation code</Text>
+      <TextInput accessibilityLabel="Activation code" style={s.input} value={code} onChangeText={setCode}
+        editable={!busy} autoCapitalize="none" autoCorrect={false} autoComplete="off" maxLength={128}/>
+      <Text style={s.label}>New password (at least 12 characters)</Text>
+      <TextInput accessibilityLabel="New password" style={s.input} value={password} onChangeText={setPassword}
+        editable={!busy} secureTextEntry autoComplete="new-password"/>
+      <Text style={s.label}>Confirm password</Text>
+      <TextInput accessibilityLabel="Confirm password" style={s.input} value={confirm} onChangeText={setConfirm}
+        editable={!busy} secureTextEntry autoComplete="new-password" onSubmitEditing={submit}/>
+      {!!error && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
+      <Button label={busy ? 'Activating…' : 'Set password'} disabled={busy || !code.trim() || !password || !confirm} onPress={submit}/>
+      <Button label="Back to sign-in" disabled={busy} onPress={() => done(false)}/>
+    </View>
+  </>;
+}
+
 function SignIn({ onLogin, notice }: { onLogin: (auth: Auth) => void; notice: string }) {
   const [username, setUsername] = useState(''), [password, setPassword] = useState('');
   const [error, setError] = useState(notice), [busy, setBusy] = useState(false);
+  const [activating, setActivating] = useState(false), [activated, setActivated] = useState(false);
   const lock = useRef(false);
   async function submit() {
     if (lock.current || !username.trim() || !password) return;
-    lock.current = true; setBusy(true); setError('');
+    lock.current = true; setBusy(true); setError(''); setActivated(false);
     try { onLogin(await studentApi(base).signIn(username.trim(), password)); }
     catch (err) { setError(message(err)); } finally { lock.current = false; setBusy(false); }
   }
+  if (activating) return <Activate done={success => { setActivating(false); setActivated(success); }}/>;
   return <>
     <Text accessibilityRole="header" style={s.heading}>Student sign-in</Text>
     <Text style={s.intro}>Use your institution account to check in to class.</Text>
+    {activated && <Text accessibilityLiveRegion="polite" style={s.copy}>Account activated. Sign in with your student username and new password.</Text>}
     <View style={s.card}>
       <Text style={s.label}>Username</Text>
       <TextInput accessibilityLabel="Username" style={s.input} value={username} autoCapitalize="none"
@@ -41,6 +76,9 @@ function SignIn({ onLogin, notice }: { onLogin: (auth: Auth) => void; notice: st
       {!!error && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
       <Button label={busy ? 'Signing in…' : 'Sign in'} disabled={busy || !username.trim() || !password} onPress={submit}/>
     </View>
+    <Button label="Activate account" disabled={busy} onPress={() => {
+      setPassword(''); setError(''); setActivated(false); setActivating(true);
+    }}/>
   </>;
 }
 
@@ -118,6 +156,7 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
   }
   return <>
     <Text accessibilityRole="header" style={s.heading}>{titles[screen.kind]}</Text>
+    <DeviceEnrollment base={base} auth={auth} expire={expire} visible={screen.kind === 'ready'}/>
     {screen.kind === 'ready' && <>
       <Text style={s.intro}>Scan the rotating QR displayed by your faculty member.</Text>
       <View style={s.scanCard}><View style={s.scanSymbol}><Text style={s.scanGlyph}>⌗</Text></View>
