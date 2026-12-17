@@ -986,12 +986,15 @@ def review_attendance(student_id: int, data: ReviewDecision, session: Attendance
 
 
 @app.get(cfg.api_v1_prefix + "/student/attendance-report")
-def my_attendance_report(response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def my_attendance_report(response: Response, from_date: date | None = None, to_date: date | None = None,
+                         user: User = Depends(current_user), db: Session = Depends(get_db)):
     student_id = db.scalar(select(Student.id).where(Student.user_id == user.id))
     if student_id is None or "student" not in roles(db, user.id):
         raise HTTPException(403, "Student role required")
+    if from_date and to_date and from_date > to_date:
+        raise HTTPException(422, "Start date must precede or match the end date")
     response.headers["Cache-Control"] = "no-store"
-    return reports.student_semesters(db, student_id)
+    return reports.student_semesters(db, student_id, from_date=from_date, to_date=to_date)
 
 
 def owned_assignment(assignment_id: int, profile: Faculty = Depends(faculty_profile), db: Session = Depends(get_db)):

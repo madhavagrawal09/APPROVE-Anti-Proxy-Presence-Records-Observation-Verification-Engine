@@ -15,7 +15,11 @@
       "package": "org.approve.student",
       "blockedPermissions": [
         "android.permission.RECORD_AUDIO"
-      ]
+      ],
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/approve-adaptive-icon.png",
+        "backgroundColor": "#F8F9FB"
+      }
     },
     "plugins": [
       [
@@ -25,6 +29,10 @@
           "recordAudioAndroid": false
         }
       ]
-    ]
+    ],
+    "icon": "./assets/approve-app-icon.png",
+    "web": {
+      "favicon": "./assets/approve-logo.png"
+    }
   }
 }

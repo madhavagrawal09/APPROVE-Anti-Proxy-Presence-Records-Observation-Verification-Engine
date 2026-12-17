@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StatusBar,
+import { ActivityIndicator, AppState, Image, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StatusBar,
   StyleSheet, Text, TextInput, View } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { DeviceEnrollment, NativeEvidence } from './src/NativeEvidence';
-import { Auth, type AttendanceTotals, type SemesterReport, parseScan, SignInRequired, studentApi, validSession } from './src/api';
+import { Auth, parseScan, SignInRequired, studentApi, validSession } from './src/api';
+import { AttendanceReport } from './src/AttendanceReport';
 
 const base = process.env.EXPO_PUBLIC_API_URL || (Platform.OS === 'android'
   ? 'http://10.0.2.2:8765/api/v1' : 'http://127.0.0.1:8765/api/v1');
@@ -83,8 +84,7 @@ function SignIn({ onLogin, notice }: { onLogin: (auth: Auth) => void; notice: st
 }
 
 type Screen =
-  | { kind: 'ready' | 'camera' | 'waiting' | 'loadingReport' }
-  | { kind: 'report'; reports: SemesterReport[]; selected: number }
+  | { kind: 'ready' | 'camera' | 'waiting' | 'report' }
   | { kind: 'legacy'; proof: string }
   | { kind: 'pending' | 'present'; session: string; at: string }
   | { kind: 'rescan'; session: string }
@@ -125,19 +125,6 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
       else set({ kind: 'error', text: message(err) });
     } finally { gate.current = false; }
   }
-  async function report() {
-    if (gate.current) return;
-    gate.current = true;
-    set({kind: 'loadingReport'});
-    try {
-      const reports = await studentApi(base).attendanceReport(auth);
-      if (mounted.current) set({kind: 'report', reports, selected: 0});
-    } catch (err) {
-      if (!mounted.current) return;
-      if (err instanceof SignInRequired) expire(err.message);
-      else set({kind: 'error', text: message(err)});
-    } finally { gate.current = false; }
-  }
   function scanned(data: string) {
     if (gate.current || screen.kind !== 'camera') return;
     gate.current = true;
@@ -147,13 +134,8 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
     setSession(''); // Keep duplicate camera events out until this camera unmounts.
   }
   useEffect(() => { if (screen.kind !== 'waiting' && screen.kind !== 'camera') gate.current = false; }, [screen]);
-  const titles = { ready: 'Class check-in', camera: 'Scan classroom QR', waiting: 'Checking in…', loadingReport: 'Loading report…', report: 'My attendance report', legacy: 'Session number',
+  const titles = { ready: 'Class check-in', camera: 'Scan classroom QR', waiting: 'Checking in…', report: 'My attendance report', legacy: 'Session number',
     present: 'Present', pending: 'Pending review', rescan: 'Scan a fresh code', error: 'Request unavailable' };
-  const selected = screen.kind === 'report' ? screen.reports[screen.selected] : undefined;
-  function figures(row: AttendanceTotals) {
-    return <><Text style={s.value}>{row.percentage === null ? 'No decided sessions' : row.percentage + '% attendance'}</Text>
-      <Text style={s.copy}>{row.present} present · {row.absent} absent · {row.pending} pending</Text></>;
-  }
   return <>
     <Text accessibilityRole="header" style={s.heading}>{titles[screen.kind]}</Text>
     <DeviceEnrollment base={base} auth={auth} expire={expire} visible={screen.kind === 'ready'}/>
@@ -162,22 +144,10 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
       <View style={s.scanCard}><View style={s.scanSymbol}><Text style={s.scanGlyph}>⌗</Text></View>
         <Text style={s.scanTitle}>Classroom scanner</Text><Button label="Open scanner" onPress={start}/></View>
       <NativeEvidence base={base} auth={auth} expire={expire}/>
-      <Button label="My attendance report" onPress={report}/>
+      <Button label="My attendance report" onPress={() => set({kind: 'report'})}/>
     </>}
-    {screen.kind === 'report' && <View style={s.card}>
-      {screen.reports.length > 1 && screen.reports.map((term, i) =>
-        <Button key={term.semester_id} label={term.academic_year + ' · Semester ' + term.semester}
-          disabled={i === screen.selected} onPress={() => set({...screen, selected: i})}/>)}
-      {selected ? <>
-        <Text style={s.scanTitle}>{selected.academic_year} · Semester {selected.semester}</Text>
-        {figures(selected)}
-        <Text style={s.copy}>Percentages use present and absent decisions from closed sessions. Pending records are shown separately.</Text>
-        {selected.subjects.map(subject => <View key={subject.subject_id} style={s.subject}>
-          <Text style={s.label}>{subject.code} · {subject.subject}</Text>{figures(subject)}
-        </View>)}
-      </> : <Text style={s.copy}>You have no closed sessions on your attendance record yet.</Text>}
-      <Button label="Back to check-in" onPress={() => set({kind: 'ready'})}/>
-    </View>}
+    {screen.kind === 'report' && <AttendanceReport base={base} auth={auth} expire={expire}
+      onBack={() => set({kind: 'ready'})}/>}
     {screen.kind === 'camera' && <>
       <Text style={s.intro}>Keep the classroom code inside the frame.</Text>
       <View style={s.camera}>{foreground && <CameraView style={StyleSheet.absoluteFill} facing="back"
@@ -186,7 +156,7 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
         <View pointerEvents="none" style={s.frame}/></View>
       <Button label="Cancel scan" onPress={() => set({ kind: 'ready' })}/>
     </>}
-    {(screen.kind === 'waiting' || screen.kind === 'loadingReport') && <ActivityIndicator accessibilityLabel={titles[screen.kind]} color={ink}/>}
+    {screen.kind === 'waiting' && <ActivityIndicator accessibilityLabel={titles[screen.kind]} color={ink}/>}
     {screen.kind === 'legacy' && <View style={s.card}><Text style={s.copy}>This classroom code needs a session number. Ask your faculty member for it.</Text>
       <Text style={s.label}>Session number</Text><TextInput accessibilityLabel="Session number" style={s.input} value={session}
         keyboardType="number-pad" maxLength={10} onChangeText={setSession}/>
@@ -218,7 +188,7 @@ export default function App() {
   return <SafeAreaProvider><SafeAreaView style={s.safe}><StatusBar barStyle="dark-content"/>
     <KeyboardAvoidingView style={s.safe} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.page}><View style={s.shell}>
-        <View style={s.nav}><View style={s.brand}><View style={s.brandMark}><Text style={s.tick}>✓</Text></View><Text style={s.wordmark}>APPROVE</Text></View>
+        <View style={s.nav}><View style={s.brand}><Image source={require('./assets/approve-logo.png')} style={s.brandLogo} resizeMode="contain" accessible={false}/><Text style={s.wordmark}>APPROVE</Text></View>
           {auth && <Pressable accessibilityRole="button" hitSlop={10} onPress={() => leave()}><Text style={s.link}>Sign out</Text></Pressable>}</View>
         {auth ? <Attendance auth={auth} expire={leave}/> : <SignIn onLogin={setAuth} notice={notice}/>}
       </View></ScrollView>
@@ -228,15 +198,14 @@ export default function App() {
 const s = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#F4F6F1' }, page: { flexGrow: 1, alignItems: 'center', paddingHorizontal: 22, paddingBottom: 44 },
   shell: { width: '100%', maxWidth: 480 }, nav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 24, borderBottomWidth: 1, borderColor: '#CDD8CE', marginBottom: 42 },
-  brand: { flexDirection: 'row', alignItems: 'center', gap: 10 }, brandMark: { backgroundColor: ink, width: 32, height: 32, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
-  tick: { color: accent, fontSize: 24, fontWeight: '700' }, wordmark: { fontSize: 18, color: ink, fontWeight: '800', letterSpacing: 2 },
+  brand: { flexDirection: 'row', alignItems: 'center', gap: 10 }, brandLogo: { width: 40, height: 40, borderRadius: 9 },
+  wordmark: { fontSize: 18, color: ink, fontWeight: '800', letterSpacing: 2 },
   link: { color: ink, textDecorationLine: 'underline', fontSize: 15 }, heading: { fontSize: 38, fontWeight: '700', letterSpacing: -1.6, color: ink, marginBottom: 12 },
   intro: { color: '#485E54', fontSize: 17, lineHeight: 25, marginBottom: 26 }, card: { padding: 22, gap: 14, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#D0DACF', borderRadius: 18 },
   label: { fontSize: 15, fontWeight: '600', color: ink }, input: { backgroundColor: '#F8FAF7', borderColor: '#A6B7A9', borderRadius: 8, borderWidth: 1, minHeight: 48, paddingHorizontal: 12, color: ink, fontSize: 16 },
   button: { backgroundColor: ink, borderRadius: 9, paddingHorizontal: 18, minHeight: 50, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 6 },
   buttonText: { color: '#FFF', fontWeight: '600', fontSize: 16 }, arrow: { color: accent, fontSize: 21 },
   warning: { color: '#8E371B', fontSize: 15 }, copy: { fontSize: 17, lineHeight: 25, color: ink }, value: { color: ink, fontSize: 15, flexShrink: 1, textAlign: 'right' },
-  subject: { borderTopWidth: 1, borderColor: "#D0DACF", paddingTop: 12, gap: 4 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderTopWidth: 1, borderColor: '#D0DACF', paddingTop: 12, gap: 12 },
   scanCard: { backgroundColor: '#DAE8D4', padding: 24, borderRadius: 18, gap: 14 }, scanTitle: { color: ink, fontSize: 22, fontWeight: '600' },
   scanSymbol: { borderWidth: 2, borderColor: ink, borderRadius: 12, width: 54, height: 54, alignItems: 'center', justifyContent: 'center' },

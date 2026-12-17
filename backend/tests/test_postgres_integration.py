@@ -1464,6 +1464,18 @@ def test_closed_attendance_reporting(client, teaching, database):
                                       "code": "TEST", "present": 3, "absent": 2, "pending": 0, "percentage": 60}]
     pending = client.get(own, headers=pending_student).json()[0]
     assert pending["percentage"] is None and pending["pending"] == 5 and pending["absent"] == 0
+    dates = {"from_date": "2030-01-03", "to_date": "2030-01-04"}
+    window = client.get(own, headers=student, params={**dates, "student_id": ids[3]})
+    assert window.headers["Cache-Control"] == "no-store"
+    span = window.json()[0]
+    assert (span["present"], span["absent"], span["pending"], span["percentage"]) == (1, 1, 0, 50)
+    assert span["subjects"][0]["percentage"] == 50
+    assert client.get(own, headers=pending_student, params=dates).json()[0]["pending"] == 2
+    assert client.get(own, headers=student, params={"from_date": "2030-01-06"}).json() == []
+    assert client.get(own, headers=student, params={"to_date": "2030-01-01"}).json()[0]["present"] == 1
+    assert client.get(own, headers=student, params={"from_date": "2030-02-01", "to_date": "2030-01-01"}).status_code == 422
+    assert client.get(own, headers=student, params={"from_date": "2030-02-31"}).status_code == 422
+    assert client.get(own, headers=teacher, params=dates).status_code == 403
     history = base + "/history"
     assert [s["id"] for s in client.get(history, headers=teacher).json()["sessions"]] == sessions[:5][::-1]
     filtered = client.get(history, headers=teacher, params={"from_date": "2030-01-03", "to_date": "2030-01-03"})

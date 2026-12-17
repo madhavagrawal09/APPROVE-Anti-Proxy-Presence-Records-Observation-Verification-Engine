@@ -31,15 +31,12 @@ header {
   font-weight: 600;
   letter-spacing: 0.09em;
 }
-.brand i {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border: 2px solid #c9ec87;
-  color: #c9ec87;
+.brand-logo {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  object-fit: contain;
   border-radius: 9px;
-  font-style: normal;
 }
 main {
   width: min(90%, 1120px);

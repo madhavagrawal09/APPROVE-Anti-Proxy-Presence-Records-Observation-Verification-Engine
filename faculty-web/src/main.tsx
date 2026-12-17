@@ -339,7 +339,8 @@ function App() {
     <>
       <header>
         <div className="brand">
-          <i aria-hidden="true">✓</i> APPROVE
+          <img className="brand-logo" src="/approve-logo.png" width={40} height={40} alt="" />
+          APPROVE
         </div>
         {account && (
           <div className="identity">

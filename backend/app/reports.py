@@ -1,5 +1,6 @@
 """Read-only reports over the frozen rosters of closed sessions."""
 import csv
+from datetime import datetime, time, timezone
 import io
 import unicodedata
 
@@ -32,7 +33,7 @@ def totals(eligible, present, absent):
             "percentage": round(100 * present / decided, 2) if decided else None}
 
 
-def student_semesters(db, student_id):
+def student_semesters(db, student_id, *, from_date=None, to_date=None):
     context = (Semester.id, Semester.number, AcademicYear.label, Subject.id, Subject.code, Subject.name)
     query = (roster_query(*context, *tallies())
              .join(Section, Section.id == TeachingAssignment.section_id)
@@ -41,6 +42,10 @@ def student_semesters(db, student_id):
              .join(Subject, Subject.id == TeachingAssignment.subject_id)
              .where(SessionParticipant.student_id == student_id)
              .group_by(*context).order_by(AcademicYear.label.desc(), Semester.number.desc(), Subject.code))
+    if from_date:
+        query = query.where(AttendanceSession.started_at >= datetime.combine(from_date, time.min, timezone.utc))
+    if to_date:
+        query = query.where(AttendanceSession.started_at <= datetime.combine(to_date, time.max, timezone.utc))
     semesters = {}
     for term, number, year, subject_id, code, name, eligible, present, absent in db.execute(query):
         report = semesters.setdefault(term, {"semester_id": term, "semester": number, "academic_year": year,
