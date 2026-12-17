@@ -510,15 +510,31 @@ def revoke_anchor(anchor_id: int, actor: User = Depends(admin), db: Session = De
     return {"id": anchor_id, "revoked": True}
 
 
+def authenticated_room_anchor(db: Session, auth: HTTPAuthorizationCredentials | None) -> RoomAnchor:
+    if auth:
+        anchor = db.scalar(select(RoomAnchor).where(
+            RoomAnchor.credential_digest == hash_token(auth.credentials), RoomAnchor.revoked_at.is_(None)))
+        if anchor is not None:
+            return anchor
+    raise HTTPException(401, "Invalid anchor credential")
+
+
+@app.get(cfg.api_v1_prefix + "/anchor/sessions")
+def anchor_sessions(response: Response, auth: HTTPAuthorizationCredentials | None = Depends(bearer),
+                    db: Session = Depends(get_db)):
+    anchor = authenticated_room_anchor(db, auth)
+    sessions = db.execute(select(AttendanceSession.id, AttendanceSession.topic, AttendanceSession.started_at)
+                          .where(AttendanceSession.room_id == anchor.room_id, AttendanceSession.closed_at.is_(None))
+                          .order_by(AttendanceSession.started_at.desc(), AttendanceSession.id.desc()))
+    response.headers["Cache-Control"] = "no-store"
+    return {"sessions": [{"id": sid, "topic": topic, "started_at": review_time(started_at).astimezone(timezone.utc)}
+                         for sid, topic, started_at in sessions]}
+
+
 @app.post(cfg.api_v1_prefix + "/anchor/sessions/{session_id}/advertisement")
 def issue_advertisement(session_id: int, response: Response, auth: HTTPAuthorizationCredentials | None = Depends(bearer),
                        db: Session = Depends(get_db)):
-    if not auth:
-        raise HTTPException(401, "Invalid anchor credential")
-    anchor = db.scalar(select(RoomAnchor).where(RoomAnchor.credential_digest == hash_token(auth.credentials),
-                                                RoomAnchor.revoked_at.is_(None)))
-    if not anchor:
-        raise HTTPException(401, "Invalid anchor credential")
+    anchor = authenticated_room_anchor(db, auth)
     session = lock_session(db, session_id)
     if not session or session.room_id != anchor.room_id:
         raise HTTPException(404, "Session not found")

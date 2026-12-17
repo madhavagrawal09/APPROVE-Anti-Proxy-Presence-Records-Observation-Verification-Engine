@@ -948,6 +948,43 @@ def test_qr_upgrade_preserves_existing_pending_attempt(client, database, teachin
     assert receipt["status"] == "PENDING_REVIEW" and "qr_verified_at" not in receipt
 
 
+def test_anchor_discovers_only_open_sessions_in_its_room(client, teaching):
+    room = teaching["start"]["room_id"]
+    other_room = post(client, "rooms", {"name": "Other discovery room"})["id"]
+    anchor = client.post(f"admin/rooms/{room}/anchors").json()
+    headers = {"Authorization": "Bearer " + anchor["credential"]}
+    path = "anchor/sessions"
+    assert client.get(path, headers={"Authorization": ""}).status_code == 401
+    assert client.get(path, headers={"Authorization": "Bearer invalid"}).status_code == 401
+    assert client.get(path, headers=teaching["teacher"]).status_code == 401
+    assert client.get(path, headers=headers).json() == {"sessions": []}
+
+    def start(room_id, topic):
+        response = client.post("faculty/sessions", headers=teaching["teacher"],
+                               json=teaching["start"] | {"room_id": room_id, "topic": topic})
+        assert response.status_code == 200
+        return response.json()["id"]
+
+    first = start(room, "First synthetic class")
+    start(other_room, "Different classroom")
+    one = client.get(path, headers=headers)
+    assert one.status_code == 200 and one.headers["cache-control"] == "no-store"
+    [row] = one.json()["sessions"]
+    assert set(row) == {"id", "topic", "started_at"}
+    assert (row["id"], row["topic"]) == (first, "First synthetic class")
+    assert datetime.fromisoformat(row["started_at"]).utcoffset() == timedelta(0)
+    second = start(room, "Second synthetic class")
+    assert [x["id"] for x in client.get(path, headers=headers).json()["sessions"]] == [second, first]
+    assert client.get(f"admin/anchors/{anchor['id']}").json()["last_issued_at"] is None
+
+    assert client.post(f"faculty/sessions/{second}/close", headers=teaching["teacher"]).status_code == 200
+    assert [x["id"] for x in client.get(path, headers=headers).json()["sessions"]] == [first]
+    assert client.post(f"anchor/sessions/{second}/advertisement", headers=headers).status_code == 409
+    assert client.post(f"anchor/sessions/{first}/advertisement", headers=headers).status_code == 200
+    assert client.post(f"admin/anchors/{anchor['id']}/revoke").status_code == 200
+    assert client.get(path, headers=headers).status_code == 401
+
+
 def test_ble_registration_scope_expiry_and_revocation(client, teaching, database, monkeypatch):
     from app.db import BleEvidence
 

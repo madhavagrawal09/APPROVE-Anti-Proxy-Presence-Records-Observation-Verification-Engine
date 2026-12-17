@@ -1,6 +1,6 @@
 # Android room anchor
 
-This foreground-only Android 12+ app uses a credential issued for one room. An administrator provisions it with the existing room-anchor API and delivers it privately to the operator. The operator enters the open class session number and credential, grants Nearby devices permission and taps **Start broadcasting**. Keep the screen open and Bluetooth enabled during class. **Stop**, leaving the activity or turning the screen off ends the run. A new run requires credential entry. Use a trusted keyboard for entry.
+This foreground-only Android 12+ app uses a credential issued for one room. An administrator provisions it with the existing room-anchor API and delivers it privately to the operator. The operator enters the room credential, grants Nearby devices permission and taps **Find active class**. If one class is open, the app starts advertising for it; if none is open, the app shows **Waiting for class** and checks again every five seconds. If multiple classes are open, select the correct class by topic, number and start time. Keep the screen open and Bluetooth enabled during class. **Stop**, leaving the activity or turning the screen off ends the run. A new run requires credential entry. Use a trusted keyboard for entry.
 
 ## Build
 
@@ -14,7 +14,9 @@ The debug APK is under `android/build/outputs/apk/debug/`. The app disables broa
 
 ## Broadcast and rotation
 
-The app posts to `/api/v1/anchor/sessions/{session_id}/advertisement` with the room's bearer credential. The Android advertiser receives the company ID as an integer and exactly 20 bytes as its manufacturer-specific data: ASCII `APV1` and the 16 decoded `ble_payload` bytes, in order. Android encodes the company ID little-endian on air. The frame omits the room credential, session ID, student data and device name.
+The app first requests `GET /api/v1/anchor/sessions` with the room credential. The server returns only IDs, topics and start times of open classes in that credential’s room. Discovery doesn’t issue a BLE token. The server must be updated before installing this version of the anchor app.
+
+After a class is selected the app posts to `/api/v1/anchor/sessions/{session_id}/advertisement` with the room's bearer credential. The Android advertiser receives the company ID as an integer and exactly 20 bytes as its manufacturer-specific data: ASCII `APV1` and the 16 decoded `ble_payload` bytes, in order. Android encodes the company ID little-endian on air. The frame omits the room credential, session ID, student data and device name.
 
 The server issues a token for the current 30-second UTC window. The app bounds the platform advertising timeout using the returned expiry, request timing, HTTP Date precision and local clock. It stops the current advertisement before requesting the next window. A short silent interval near rotation is expected. Late responses and radio callbacks from a prior run cannot restart broadcasting.
 

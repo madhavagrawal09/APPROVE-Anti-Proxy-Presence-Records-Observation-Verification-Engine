@@ -11,6 +11,10 @@ import android.os.*;
 import android.text.InputType;
 import android.view.*;
 import android.widget.*;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.FormatStyle;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -19,7 +23,9 @@ public final class AnchorActivity extends Activity implements BroadcastCycle.Por
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final BroadcastCycle cycle = new BroadcastCycle(this);
-    private EditText credential, session;
+    private EditText credential;
+    private LinearLayout choices;
+    private long discoveryGeneration;
     private Button start;
     private TextView state;
     private String bearer;
@@ -46,8 +52,6 @@ public final class AnchorActivity extends Activity implements BroadcastCycle.Por
         });
         TextView title = new TextView(this);
         title.setText("Room anchor"); title.setTextSize(24); form.addView(title);
-        session = new EditText(this); session.setHint("Open session number");
-        session.setInputType(InputType.TYPE_CLASS_NUMBER); form.addView(session);
         credential = new EditText(this); credential.setHint("Room anchor credential");
         credential.setSingleLine(true);
         credential.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -55,10 +59,13 @@ public final class AnchorActivity extends Activity implements BroadcastCycle.Por
         credential.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         credential.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         form.addView(credential);
-        start = new Button(this); start.setText("Start broadcasting"); form.addView(start);
+        start = new Button(this); start.setText("Find active class"); form.addView(start);
         Button stop = new Button(this); stop.setText("Stop"); form.addView(stop);
         state = new TextView(this); state.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         form.addView(state);
+        choices = new LinearLayout(this);
+        choices.setOrientation(LinearLayout.VERTICAL);
+        form.addView(choices);
         ScrollView scroll = new ScrollView(this); scroll.addView(form); setContentView(scroll);
         start.setOnClickListener(v -> begin()); stop.setOnClickListener(v -> cycle.stop("Stopped."));
         state.setText("Keep this screen open during class.");
@@ -74,21 +81,73 @@ public final class AnchorActivity extends Activity implements BroadcastCycle.Por
             state.setText("Configure the API origin and company identifier in this build."); return;
         }
         if (!permitted()) { requestPermissions(PERMISSIONS, 1); return; }
-        try {
-            sessionId = Integer.parseInt(session.getText().toString());
-            if (sessionId <= 0) throw new NumberFormatException();
-        } catch (NumberFormatException e) { state.setText("Enter a positive session number."); return; }
         String secret = credential.getText().toString();
         if (!secret.matches("[A-Za-z0-9_-]{1,256}")) { state.setText("Enter the issued room anchor credential."); return; }
         bearer = secret;
         credential.getText().clear();
         start.setEnabled(false);
+        credential.setEnabled(false);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        discover();
+    }
+    private void discover() {
+        if (bearer == null || cycle.isActive()) return;
+        if (!permitted()) { cycle.stop("Nearby devices permission lost."); return; }
+        final long ticket = ++discoveryGeneration;
+        final String secret = bearer;
+        choices.removeAllViews();
+        state.setText("Looking for active classes…");
+        worker.execute(() -> {
+            try {
+                List<AnchorApi.RoomSession> sessions = AnchorApi.discover(secret);
+                handler.post(() -> showSessions(ticket, sessions));
+            } catch (AnchorApi.Refused e) {
+                handler.post(() -> discoveryFailed(ticket, e.code == 401 ? "Credential invalid or revoked."
+                        : "Class lookup unavailable. Check that the server is updated."));
+            } catch (Exception e) {
+                handler.post(() -> discoveryFailed(ticket, "Could not find active classes. Check your connection and try again."));
+            }
+        });
+    }
+    private boolean finding(long ticket) {
+        return bearer != null && !cycle.isActive() && discoveryGeneration == ticket;
+    }
+    private void discoveryFailed(long ticket, String message) {
+        if (finding(ticket)) cycle.stop(message);
+    }
+    private void showSessions(long ticket, List<AnchorApi.RoomSession> sessions) {
+        if (!finding(ticket)) return;
+        if (sessions.isEmpty()) {
+            state.setText("Waiting for class…");
+            handler.postDelayed(() -> { if (finding(ticket)) discover(); }, 5000);
+        } else if (sessions.size() == 1) {
+            choose(ticket, sessions.get(0).id);
+        } else {
+            state.setText("More than one class is open. Choose the one to broadcast for.");
+            DateTimeFormatter time = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT)
+                    .withZone(ZoneId.systemDefault());
+            for (AnchorApi.RoomSession session : sessions) {
+                Button option = new Button(this);
+                option.setText(session.topic + " · #" + session.id + " · " + time.format(session.startedAt));
+                option.setOnClickListener(v -> choose(ticket, session.id));
+                choices.addView(option);
+            }
+            Button refresh = new Button(this);
+            refresh.setText("Refresh class list");
+            refresh.setOnClickListener(v -> { if (finding(ticket)) discover(); });
+            choices.addView(refresh);
+        }
+    }
+    private void choose(long ticket, int id) {
+        if (!finding(ticket)) return;
+        ++discoveryGeneration;
+        choices.removeAllViews();
+        sessionId = id;
         cycle.start();
     }
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
-        state.setText(permitted() ? "Bluetooth permission granted. Tap Start." : "Allow Nearby devices to advertise.");
+        state.setText(permitted() ? "Bluetooth permission granted. Tap Find active class." : "Allow Nearby devices to advertise.");
     }
     @Override public void fetch(long id) {
         if (!permitted()) { cycle.fail(id, "Nearby devices permission lost."); return; }
@@ -103,7 +162,7 @@ public final class AnchorActivity extends Activity implements BroadcastCycle.Por
                 });
             } catch (AnchorApi.Refused e) {
                 String message = e.code == 401 ? "Credential invalid or revoked." :
-                        e.code == 409 ? "Session closed." : e.code == 404 ? "Room or session unavailable." : "API refused the request.";
+                        e.code == 409 ? "Class closed. Find active classes again." : e.code == 404 ? "Room or session unavailable." : "API refused the request.";
                 handler.post(() -> cycle.fail(id, message));
             } catch (Exception e) {
                 handler.post(() -> cycle.fail(id, "Could not obtain a valid advertisement. Check connection and clock."));
@@ -154,7 +213,10 @@ public final class AnchorActivity extends Activity implements BroadcastCycle.Por
     @Override public void status(String message) {
         state.setText(message);
         if (!cycle.isActive()) {
-            bearer = null; credential.getText().clear(); start.setEnabled(true);
+            ++discoveryGeneration;
+            bearer = null;
+            choices.removeAllViews();
+            credential.getText().clear(); credential.setEnabled(true); start.setEnabled(true);
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         }
     }
