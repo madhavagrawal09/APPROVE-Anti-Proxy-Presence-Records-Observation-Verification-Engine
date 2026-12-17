@@ -227,6 +227,14 @@ class DeviceEvidence(Base):
     verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class StudentDeviceRequest(Base):
+    __tablename__ = "student_device_requests"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), unique=True)
+    public_key: Mapped[str] = mapped_column(String(130))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
 class AttendanceOutcome(Base):
     __tablename__ = "attendance_outcomes"
     __table_args__ = (

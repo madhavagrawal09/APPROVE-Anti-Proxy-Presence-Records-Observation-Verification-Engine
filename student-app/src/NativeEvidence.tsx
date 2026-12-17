@@ -6,6 +6,48 @@ import {evidenceBridge} from './evidenceBridge';
 type Props = {base: string; auth: Auth; session?: string; onPresent?: () => void; expire: (message: string) => void};
 type Action = 'room' | 'device' | 'key';
 
+export function DeviceEnrollment({base, auth, visible, expire}: {base: string; auth: Auth; visible: boolean; expire: Props['expire']}) {
+  const [busy, setBusy] = useState(false);
+  const [receipt, setReceipt] = useState<{status: 'PENDING' | 'BOUND'; fingerprint: string} | null>(null);
+  const [error, setError] = useState('');
+  const mounted = useRef(false), lock = useRef(false);
+  async function refresh() {
+    if (!evidenceBridge || lock.current) return;
+    lock.current = true; setBusy(true); setError('');
+    try {
+      const key = await evidenceBridge.enrollmentKey(JSON.stringify([base.replace(/\/+$/, ''), auth.username]));
+      if (!mounted.current) return;
+      const result = await studentApi(base).requestDeviceEnrollment(auth, key);
+      if (mounted.current) setReceipt(result);
+    } catch (e) {
+      if (mounted.current) {
+        setReceipt(null);
+        if (e instanceof SignInRequired) expire(e.message);
+        else setError(e instanceof Error ? e.message : 'Device enrollment is unavailable.');
+      }
+    } finally {
+      lock.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+  useEffect(() => {
+    mounted.current = true;
+    void refresh(); // Mounted once for this signed-in student, not each check-in screen.
+    return () => { mounted.current = false; };
+  }, [base, auth]);
+  if (!evidenceBridge || !visible) return null;
+  return <View style={styles.panel}>
+    <Text accessibilityLiveRegion="polite">{busy ? 'Checking device binding…' : receipt?.status === 'BOUND' ?
+      'This phone is bound.' : receipt?.status === 'PENDING' ? 'Device request sent. Ask your administrator to approve this phone.' : 'Device binding not confirmed.'}</Text>
+    {receipt?.status === 'PENDING' && <Text selectable style={styles.key}>Fingerprint: {receipt.fingerprint}</Text>}
+    {!!error && <Text accessibilityRole="alert">{error}</Text>}
+    {receipt?.status !== 'BOUND' && <Pressable accessibilityRole="button" disabled={busy}
+      accessibilityState={{disabled: busy}} onPress={() => void refresh()} style={styles.button}>
+      <Text style={styles.label}>Check device approval</Text>
+    </Pressable>}
+  </View>;
+}
+
 export function NativeEvidence({base, auth, session, onPresent, expire}: Props) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');

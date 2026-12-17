@@ -6,11 +6,45 @@ import { parseScan, studentApi, validSession, SignInRequired } from '../src/api.
 const proof = 'qr1.' + 'a'.repeat(64);
 const auth = { username: 'synthetic', access: 'synthetic-access' };
 const api = studentApi('http://127.0.0.1:8765/api/v1');
+test('activation posts the one-time code and chosen password without a sign-in token', async t => {
+  const code = 'A'.repeat(43), password = 'synthetic-password';
+  let status = 200, calls = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls++;
+    assert.equal(url, 'http://127.0.0.1:8765/api/v1/auth/activate');
+    assert.equal(new Headers(init.headers).get('Authorization'), null);
+    assert.equal(init.method, 'POST');
+    assert.deepEqual(JSON.parse(String(init.body)), {code, new_password: password});
+    return Response.json({message:'Account activated; sign in'}, {status});
+  });
+  await assert.rejects(api.activate('not-a-code', password), /activation code/);
+  await assert.rejects(api.activate(code, 'short'), /12 to 128/);
+  assert.equal(calls, 0);
+  await api.activate(code, password);
+  status = 400; await assert.rejects(api.activate(code, password), /invalid, expired, or already used/);
+  status = 429; await assert.rejects(api.activate(code, password), /Too many/);
+});
 test('scan format supports faculty envelope and existing raw classroom QR', () => {
   assert.deepEqual(parseScan('approve:check-in:v1:12:' + proof), { session: '12', proof });
   assert.deepEqual(parseScan(proof), { session: null, proof });
   for (const data of ['https://example.invalid/', proof + '\n', 'approve:check-in:v1:0:' + proof]) assert.equal(parseScan(data), null);
   assert.equal(validSession('2147483648'), false);
+});
+test('device enrollment submits only the public key and awaits admin approval', async t => {
+  const key = '04' + 'a'.repeat(128);
+  const fingerprint = 'b'.repeat(64);
+  let reply = {status:'PENDING', fingerprint};
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.ok(url.endsWith('/student/device-enrollment'));
+    assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer synthetic-access');
+    assert.deepEqual(JSON.parse(String(init.body)), {public_key_hex:key});
+    return Response.json(reply);
+  });
+  assert.deepEqual(await api.requestDeviceEnrollment(auth, key), reply);
+  reply = {status:'BOUND', fingerprint};
+  assert.deepEqual(await api.requestDeviceEnrollment(auth, key), reply);
+  reply = {status:'UNEXPECTED', fingerprint};
+  await assert.rejects(api.requestDeviceEnrollment(auth, key), /could not be confirmed/);
 });
 test('a pending receipt requires the matching session and server QR evidence', async t => {
   let reply: object = { session_id: 12, status: 'PENDING_REVIEW', attempted_at: '2026-01-01T10:00:00Z', qr_verified_at: '2026-01-01T10:00:01Z' };
