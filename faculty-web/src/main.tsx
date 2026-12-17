@@ -4,7 +4,7 @@ import '@fontsource/dm-sans/400.css';
 import '@fontsource/dm-sans/600.css';
 import './style.css';
 import { History } from './History';
-import { adminSignIn, signIn, type AdminAccount, type Account, type ClassSession } from './api';
+import { activateAccount, adminSignIn, signIn, type AdminAccount, type Account, type ClassSession } from './api';
 import { AdminRoster } from './AdminRoster';
 import { Review } from './Review';
 import { Display } from './Display';
@@ -15,6 +15,27 @@ if (adminPortal) document.title = 'Roster imports · APPROVE';
 function Login({ authenticate }: { authenticate: (username: string, password: string) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [activating, setActivating] = useState(false);
+  const [notice, setNotice] = useState('');
+  async function activate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const data = new FormData(event.currentTarget);
+    const password = String(data.get('new-password'));
+    setError('');
+    if (password !== data.get('confirm-password')) {
+      setError('Passwords do not match.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await activateAccount(String(data.get('activation-code')).trim(), password);
+      setActivating(false);
+      setNotice('Account activated. Sign in with the username your admin provided and your new password.');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Activation could not be confirmed. Try signing in with your new password first.');
+    } finally { setBusy(false); }
+  }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -46,7 +67,23 @@ function Login({ authenticate }: { authenticate: (username: string, password: st
           ))}
         </div>
       </section>
-      <form onSubmit={submit} className="card">
+      {activating ? <form onSubmit={activate} className="card">
+        <h2>Activate faculty account</h2>
+        <label>Activation code
+          <input name="activation-code" minLength={1} maxLength={128} required autoComplete="off"
+            autoCapitalize="none" spellCheck={false} disabled={busy}/>
+        </label>
+        <label>New password
+          <input name="new-password" type="password" minLength={12} maxLength={128} required autoComplete="new-password" disabled={busy}/>
+        </label>
+        <label>Confirm new password
+          <input name="confirm-password" type="password" minLength={12} maxLength={128} required autoComplete="new-password" disabled={busy}/>
+        </label>
+        <p>Use at least 12 characters. Your activation code is single-use.</p>
+        {error && <p role="alert">{error}</p>}
+        <button disabled={busy}>{busy ? 'Activating…' : 'Set faculty password'}</button>
+        <button type="button" className="secondary" disabled={busy} onClick={() => {setActivating(false); setError('');}}>Back to sign in</button>
+      </form> : <form onSubmit={submit} className="card">
         <h2>{adminPortal ? 'Administrator sign-in' : 'Faculty sign-in'}</h2>
         <label>
           Username
@@ -57,9 +94,12 @@ function Login({ authenticate }: { authenticate: (username: string, password: st
           <input autoComplete="current-password" name="password" type="password" required />
         </label>
         {error && <p role="alert">{error}</p>}
+        {notice && <p role="status">{notice}</p>}
         <button disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
+        {!adminPortal && <button type="button" className="secondary" disabled={busy}
+          onClick={() => {setActivating(true); setError(''); setNotice('');}}>Activate faculty account</button>}
         <a className="portal-link" href={adminPortal ? '/' : '/admin'}>{adminPortal ? 'Faculty sign-in' : 'Administrator sign-in'}</a>
-      </form>
+      </form>}
     </main>
   );
 }

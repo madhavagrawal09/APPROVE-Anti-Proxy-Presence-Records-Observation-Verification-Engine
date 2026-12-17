@@ -265,17 +265,59 @@ def subject(data:dict,db:Session=Depends(get_db),actor:User=Depends(admin)):
 @app.post(cfg.api_v1_prefix+"/rooms")
 def room(data:dict,db:Session=Depends(get_db),actor:User=Depends(admin)):
     obj=Room(name=data["name"],building=data.get("building")); db.add(obj); db.commit(); db.refresh(obj); return {"id":obj.id,"name":obj.name}
-@app.post(cfg.api_v1_prefix+"/admin/faculty")
-def faculty(data:dict,db:Session=Depends(get_db),actor:User=Depends(admin)):
-    username=str(data.get("username","")).strip(); code=str(data.get("employee_code","")).strip(); name=str(data.get("full_name","")).strip()
-    if not username or not code or not name: raise HTTPException(422,"username, employee_code and full_name are required")
-    if db.query(User).filter_by(username=username).first() or db.query(Faculty).filter_by(employee_code=code).first(): raise HTTPException(409,"Username or employee code already exists")
-    role=db.query(Role).filter_by(name="faculty").first()
-    if not role: raise HTTPException(500,"Run seed_roles.py first")
-    user = pending_account(db, username, data.get("email"))
-    db.add(UserRole(user_id=user.id,role_id=role.id)); db.add(Faculty(user_id=user.id,employee_code=code,full_name=name))
-    db.add(AuditLog(actor_user_id=actor.id,action="faculty.provision",entity_type="faculty",details=f"employee_code={code}"))
-    db.commit(); return {"user_id":user.id,"username":username,"pending_activation":True}
+class FacultyInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    username: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    employee_code: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+    full_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+    email: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)] | None = None
+
+
+@app.post(cfg.api_v1_prefix + "/admin/faculty")
+def faculty(data: FacultyInput, db: Session = Depends(get_db), actor: User = Depends(admin)):
+    role = db.scalar(select(Role).where(Role.name == "faculty"))
+    if not role:
+        raise HTTPException(500, "Run seed_roles.py first")
+    try:
+        user = pending_account(db, data.username, data.email)
+        db.add(UserRole(user_id=user.id, role_id=role.id))
+        profile = Faculty(user_id=user.id, employee_code=data.employee_code, full_name=data.full_name)
+        db.add(profile)
+        db.flush()
+        db.add(AuditLog(actor_user_id=actor.id, action="faculty.provision", entity_type="faculty",
+                        entity_id=str(profile.id), details=f"employee_code={data.employee_code}"))
+        receipt = {"user_id": user.id, "username": data.username, "pending_activation": True}
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Username, email or employee code already exists")
+    return receipt
+
+
+@app.get(cfg.api_v1_prefix + "/admin/faculty")
+def find_faculty(response: Response, username: Annotated[str, Query(min_length=1, max_length=80)],
+                 db: Session = Depends(get_db), actor: User = Depends(admin)):
+    result = db.execute(select(User.id.label("user_id"), User.username, Faculty.full_name,
+                               Faculty.employee_code, User.is_active, User.must_change_password)
+                        .join(Faculty, Faculty.user_id == User.id)
+                        .where(User.username == username)).mappings().one_or_none()
+    if result is None:
+        raise HTTPException(404, "Faculty account not found")
+    response.headers["Cache-Control"] = "no-store"
+    return dict(result)
+
+
+@app.get(cfg.api_v1_prefix + "/admin/sections/{section_id}/subjects")
+def section_subjects(section_id: int, response: Response, db: Session = Depends(get_db),
+                     actor: User = Depends(admin)):
+    section = db.get(Section, section_id)
+    if section is None:
+        raise HTTPException(404, "Section not found")
+    response.headers["Cache-Control"] = "no-store"
+    return db.execute(select(Subject.id, Subject.code, Subject.name).where(Subject.branch_id == section.branch_id)
+                      .order_by(Subject.code)).mappings().all()
+
+
 @app.get(cfg.api_v1_prefix + "/admin/sections")
 def roster_sections(response: Response, db: Session = Depends(get_db), actor: User = Depends(admin)):
     query = (select(Section.id, Section.name, Branch.code.label("branch"), Semester.number.label("semester"),
