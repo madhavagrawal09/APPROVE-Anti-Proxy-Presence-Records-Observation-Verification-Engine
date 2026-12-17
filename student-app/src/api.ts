@@ -1,3 +1,5 @@
+import type { AttendanceRange } from './attendanceRange';
+
 export type AttendanceTotals = { present: number; absent: number; pending: number; percentage: number | null };
 export type SemesterReport = AttendanceTotals & {
   semester_id: number; semester: number; academic_year: string;
@@ -135,8 +137,10 @@ export function studentApi(base: string) {
     return confirmEvidence(auth, session, {device_proof: {challenge, signature_hex: signature}}, 'device_verified_at');
   }
 
-  async function attendanceReport(auth: Auth): Promise<SemesterReport[]> {
-    const {status, data} = await request('/student/attendance-report', auth.access);
+  async function attendanceReport(auth: Auth, range?: AttendanceRange): Promise<SemesterReport[]> {
+    const path = '/student/attendance-report' + (range
+      ? '?from_date=' + encodeURIComponent(range.from) + '&to_date=' + encodeURIComponent(range.to) : '');
+    const {status, data} = await request(path, auth.access);
     if (status === 401) throw new SignInRequired('Your sign-in expired. Sign in again.');
     if (status !== 200) throw new Error('Could not load your attendance report.');
     return data;
