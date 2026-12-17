@@ -86,3 +86,81 @@ def session_csv(db, session_id):
     for number, name, status in db.execute(query):
         writer.writerow((spreadsheet_text(number), spreadsheet_text(name), status or "PENDING_REVIEW"))
     return output.getvalue()
+
+
+SEMESTER_COLUMNS = ("Academic year", "Semester", "Branch", "Section", "Subject code", "Subject",
+                    "Enrollment number", "Student name", "Eligible sessions", "Present", "Absent",
+                    "Pending review", "Attendance %")
+SEMESTER_ROW_LIMIT = 25_000
+
+
+def semester_attendance(db, semester_id, *, faculty_id=None, section_id=None):
+    """One row per student, section and subject, based only on closed roster snapshots."""
+    from app.db import Branch
+
+    dimensions = (AcademicYear.label, Semester.number, Branch.code, Section.name, Subject.code,
+                  Subject.name, Student.enrollment_number, Student.full_name)
+    query = (roster_query(*dimensions, *tallies())
+             .join(Student, Student.id == SessionParticipant.student_id)
+             .join(Subject, Subject.id == TeachingAssignment.subject_id)
+             .join(Section, Section.id == TeachingAssignment.section_id)
+             .join(Branch, Branch.id == Section.branch_id)
+             .join(Semester, Semester.id == Section.semester_id)
+             .join(AcademicYear, AcademicYear.id == Semester.academic_year_id)
+             .where(Semester.id == semester_id)
+             .group_by(*dimensions).order_by(Branch.code, Section.name, Subject.code, Student.enrollment_number))
+    if faculty_id is not None:
+        query = query.where(TeachingAssignment.faculty_id == faculty_id)
+    if section_id is not None:
+        query = query.where(Section.id == section_id)
+    rows = db.execute(query.limit(SEMESTER_ROW_LIMIT + 1)).all()
+    if len(rows) > SEMESTER_ROW_LIMIT:
+        return None
+    return [(*fields, eligible, present, absent, eligible - present - absent,
+             present / (present + absent) if present + absent else None)
+            for *fields, eligible, present, absent in rows]
+
+
+def semester_csv(rows):
+    output = io.StringIO(newline="")
+    writer = csv.writer(output, quoting=csv.QUOTE_ALL)
+    writer.writerow(SEMESTER_COLUMNS)
+    for *fields, rate in rows:
+        writer.writerow([*(spreadsheet_text(v) if isinstance(v, str) else v for v in fields),
+                         "" if rate is None else f"{rate * 100:.2f}"])
+    return output.getvalue().encode("utf-8-sig")
+
+
+def semester_xlsx(rows):
+    from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
+    from openpyxl.styles import Font
+    from openpyxl.utils import get_column_letter
+
+    book = Workbook(write_only=True)
+    sheet = book.create_sheet("Semester attendance")
+    sheet.freeze_panes = "A2"
+    for i, width in enumerate((16, 12, 14, 16, 16, 30, 22, 28, 17, 12, 12, 17, 16), 1):
+        sheet.column_dimensions[get_column_letter(i)].width = width
+    sheet.auto_filter.ref = f"A1:M{len(rows) + 1}"
+    headers = [WriteOnlyCell(sheet, value=title) for title in SEMESTER_COLUMNS]
+    for cell in headers:
+        cell.font = Font(bold=True)
+    sheet.append(headers)
+    for *fields, rate in rows:
+        values = []
+        for value in fields:
+            if isinstance(value, str):
+                # Explicit string type preserves leading zeroes and never evaluates input.
+                value = "".join(" " if unicodedata.category(c) in ("Cc", "Cf") else c for c in value)
+                cell = WriteOnlyCell(sheet, value=value)
+                cell.data_type = "s"
+                values.append(cell)
+            else:
+                values.append(value)
+        percentage = WriteOnlyCell(sheet, value=rate)
+        percentage.number_format = "0.00%"
+        sheet.append([*values, percentage])
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()

@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
@@ -145,8 +145,10 @@ def test_preview_creates_no_students(client, database, preview):
     batch, section = preview
     sections = client.get("admin/sections")
     assert sections.headers["Cache-Control"] == "no-store"
+    with database() as db:
+        semester_id = db.get(Section, section).semester_id
     assert sections.json() == [{"id": section, "name": "Test Section", "branch": "T",
-                               "semester": 1, "academic_year": "Test Year"}]
+                               "semester": 1, "semester_id": semester_id, "academic_year": "Test Year"}]
     detail = client.get(f"admin/roster-imports/{batch}").json()
     assert detail["status"] == "preview"
     assert [(r["enrollment_number"], r["full_name"]) for r in detail["rows"]] == ROWS
@@ -319,7 +321,9 @@ def test_faculty_workspace_lists_only_own_classes(client, database, teaching):
     assert response.headers["Cache-Control"] == "no-store"
     data = response.json()
     assert data["assignments"] == [{"id": start["assignment_id"], "code": "TEST", "subject": "Test subject",
-                                    "section": "Test Section", "semester": 1, "academic_year": "Test Year"}]
+                                    "section": "Test Section", "section_id": teaching["assignment"]["section_id"],
+                                    "branch": "T", "semester": 1, "semester_id": teaching["semester_id"],
+                                    "academic_year": "Test Year"}]
     assert data["rooms"] == [{"id": start["room_id"], "name": "Test room", "building": None}]
     assert data["sessions"] == [{"id": opened["id"], **start}]
     assert data["recent_closed"] == []
@@ -1579,3 +1583,96 @@ def test_faculty_onboarding_uses_one_time_code_and_scoped_assignment(client):
     assert client.get("admin/faculty", params={"username": username}).status_code == 403
     assert client.post("admin/faculty", json=payload).status_code == 403
     assert client.get(f"admin/sections/{section['id']}/subjects").status_code == 403
+
+
+def test_full_semester_exports_are_scoped_and_spreadsheet_safe(client, teaching, database):
+    from app.db import Faculty, Semester, Subject
+
+    teacher, student = teaching["teacher"], teaching["student"]
+    sem = teaching["semester_id"]
+    first_section = teaching["assignment"]["section_id"]
+    outsider = post(client, "admin/faculty", {"username": "other-export", "employee_code": "X-01",
+                                              "full_name": "Other Faculty"})
+    outside = activated_login(client, outsider)
+    with database() as db:
+        original = db.get(TeachingAssignment, teaching["start"]["assignment_id"])
+        one = db.get(Section, first_section)
+        two = Section(branch_id=one.branch_id, semester_id=sem, name="Second section")
+        future = Semester(academic_year_id=db.get(Semester, sem).academic_year_id, number=2)
+        subject = Subject(branch_id=one.branch_id, code="OTHER", name="Other subject")
+        db.add_all([two, future, subject])
+        db.flush()
+        next_section = Section(branch_id=one.branch_id, semester_id=future.id, name="Next semester")
+        db.add(next_section)
+        db.flush()
+        outside_id = db.query(Faculty.id).filter_by(user_id=outsider["user_id"]).scalar()
+        own_other = TeachingAssignment(faculty_id=original.faculty_id, section_id=two.id, subject_id=subject.id)
+        shared_subject = TeachingAssignment(faculty_id=outside_id, section_id=one.id, subject_id=original.subject_id)
+        future_assignment = TeachingAssignment(faculty_id=original.faculty_id, section_id=next_section.id, subject_id=subject.id)
+        db.add_all([own_other, shared_subject, future_assignment])
+        db.flush()
+        person = db.query(Student).filter_by(enrollment_number="TEST-01").one()
+        person.enrollment_number, person.full_name = "0007", "=2+2"
+        pending_only = db.query(Student).filter_by(enrollment_number="TEST-02").one()
+        now = datetime(2030, 1, 1, tzinfo=timezone.utc)
+        for assignment, status, closed in [(original, "PRESENT", True), (original, "ABSENT", True),
+                                            (original, None, True), (original, "PRESENT", False),
+                                            (own_other, "PRESENT", True), (shared_subject, "ABSENT", True),
+                                            (future_assignment, "ABSENT", True)]:
+            session = AttendanceSession(assignment_id=assignment.id, room_id=teaching["start"]["room_id"],
+                                        started_at=now, closed_at=now if closed else None, topic="Export fixture")
+            db.add(session)
+            db.flush()
+            db.add(SessionParticipant(session_id=session.id, student_id=person.id))
+            if assignment == original and status is None:
+                db.add(SessionParticipant(session_id=session.id, student_id=pending_only.id))
+            db.flush()
+            if status:
+                db.add(AttendanceOutcome(session_id=session.id, student_id=person.id, status=status, version=0))
+        other_section, next_sem = two.id, future.id
+        db.commit()
+
+    faculty = f"faculty/semesters/{sem}/attendance"
+    admin = f"admin/semesters/{sem}/attendance"
+    assert client.get(faculty + ".csv", headers=student).status_code == 403
+    assert client.get(admin + ".xlsx", headers=teacher).status_code == 403
+    assert client.get(admin + ".csv", headers=student).status_code == 403
+    assert client.get(faculty + ".csv", headers=outside, params={"section_id": other_section}).status_code == 404
+    assert client.get(f"faculty/semesters/{next_sem}/attendance.xlsx", headers=outside).status_code == 404
+    assert client.get(admin + ".csv", params={"section_id": -1}).status_code == 422
+    assert client.get(admin + ".pdf").status_code == 422
+    assert client.get("admin/semesters/9999/attendance.csv").status_code == 404
+
+    def rows(response):
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        assert response.content.startswith(b"\xef\xbb\xbf")
+        return list(csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"))))
+
+    result = client.get(faculty + ".csv", headers=teacher)
+    assert result.headers["content-disposition"] == f'attachment; filename="semester-{sem}-attendance.csv"'
+    export = rows(result)
+    assert {(r["Subject code"], r["Section"]) for r in export} == {
+        ("TEST", "Test Section"), ("OTHER", "Second section")}
+    own = next(r for r in export if r["Subject code"] == "TEST" and r["Enrollment number"] == "0007")
+    assert [own[k] for k in ("Eligible sessions", "Present", "Absent", "Pending review", "Attendance %")] == [
+        "3", "1", "1", "1", "50.00"]
+    assert own["Student name"] == "'=2+2"
+    undecided = next(r for r in export if r["Enrollment number"] == "TEST-02")
+    assert undecided["Attendance %"] == "" and undecided["Pending review"] == "1"
+    all_rows = rows(client.get(admin + ".csv"))
+    all_test = next(r for r in all_rows if r["Subject code"] == "TEST" and r["Enrollment number"] == "0007")
+    assert all_test["Attendance %"] == "33.33"
+    assert len(rows(client.get(admin + ".csv", params={"section_id": first_section}))) == 2
+    assert {r["Subject code"] for r in rows(client.get(faculty + ".csv", headers=teacher,
+                                                      params={"section_id": other_section}))} == {"OTHER"}
+    result = client.get(admin + ".xlsx", params={"section_id": first_section})
+    assert result.status_code == 200 and result.headers["content-type"].endswith("spreadsheetml.sheet")
+    assert f"semester-{sem}-section-{first_section}-attendance.xlsx" in result.headers["content-disposition"]
+    workbook = load_workbook(io.BytesIO(result.content))
+    sheet = workbook.active
+    assert sheet.freeze_panes == "A2"
+    assert sheet["G2"].value == "0007" and sheet["G2"].data_type == "s"
+    assert sheet["H2"].value == "=2+2" and sheet["H2"].data_type == "s"
+    assert sheet["M2"].value == pytest.approx(1/3) and sheet["M2"].number_format == "0.00%"
+    assert sheet["M3"].value is None

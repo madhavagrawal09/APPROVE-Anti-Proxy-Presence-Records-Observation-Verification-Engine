@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { ApiError, type AdminAccount, type RosterSection } from './api';
 import { FacultyOnboarding } from './FacultyOnboarding';
+import { SemesterExport } from './SemesterExport';
 
 type Row = { row: number; enrollment_number: string | null; full_name: string | null; email: string | null; errors: string[] };
 type Batch = { import_id: number; rows: Row[]; status: 'preview' | 'confirmed' };
@@ -195,6 +196,7 @@ export function AdminRoster({ account }: { account: AdminAccount }) {
       </section>}
     </>}
     <FacultyOnboarding account={account}/>
+    <SemesterExport read={account.read} role="admin" scopes={account.workspace.map(s => ({...s, section_id:s.id, section:s.name}))}/>
     <StudentActivation account={account}/>
     <DeviceApprovals account={account}/>
   </main>;

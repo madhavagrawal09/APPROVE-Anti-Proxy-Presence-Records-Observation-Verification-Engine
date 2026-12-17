@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Account, ClassSession } from './api';
+import { SemesterExport } from './SemesterExport';
 
 type Closed = ClassSession & { started_at: string; closed_at: string };
 type Page = { sessions: Closed[]; next_before_id: number | null };
@@ -87,6 +88,7 @@ export function History({ account, onBack, onReview }: {
   return <main>
     <button className="secondary" onClick={onBack}>Back to classes</button>
     <h1>Attendance history</h1>
+    <SemesterExport read={account.read} role="faculty" scopes={assignments}/>
     {id === undefined ? <p>No teaching assignments.</p> : <>
       <label>Class and semester
         <select value={id} onChange={e => setId(Number(e.target.value))}>
