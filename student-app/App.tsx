@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StatusBar,
+import { ActivityIndicator, AppState, Image, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StatusBar,
   StyleSheet, Text, TextInput, View } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -218,7 +218,7 @@ export default function App() {
   return <SafeAreaProvider><SafeAreaView style={s.safe}><StatusBar barStyle="dark-content"/>
     <KeyboardAvoidingView style={s.safe} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.page}><View style={s.shell}>
-        <View style={s.nav}><View style={s.brand}><View style={s.brandMark}><Text style={s.tick}>✓</Text></View><Text style={s.wordmark}>APPROVE</Text></View>
+        <View style={s.nav}><View style={s.brand}><Image source={require('./assets/approve-logo.png')} style={s.brandLogo} resizeMode="contain" accessible={false}/><Text style={s.wordmark}>APPROVE</Text></View>
           {auth && <Pressable accessibilityRole="button" hitSlop={10} onPress={() => leave()}><Text style={s.link}>Sign out</Text></Pressable>}</View>
         {auth ? <Attendance auth={auth} expire={leave}/> : <SignIn onLogin={setAuth} notice={notice}/>}
       </View></ScrollView>
@@ -228,8 +228,8 @@ export default function App() {
 const s = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#F4F6F1' }, page: { flexGrow: 1, alignItems: 'center', paddingHorizontal: 22, paddingBottom: 44 },
   shell: { width: '100%', maxWidth: 480 }, nav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 24, borderBottomWidth: 1, borderColor: '#CDD8CE', marginBottom: 42 },
-  brand: { flexDirection: 'row', alignItems: 'center', gap: 10 }, brandMark: { backgroundColor: ink, width: 32, height: 32, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
-  tick: { color: accent, fontSize: 24, fontWeight: '700' }, wordmark: { fontSize: 18, color: ink, fontWeight: '800', letterSpacing: 2 },
+  brand: { flexDirection: 'row', alignItems: 'center', gap: 10 }, brandLogo: { width: 40, height: 40, borderRadius: 9 },
+  wordmark: { fontSize: 18, color: ink, fontWeight: '800', letterSpacing: 2 },
   link: { color: ink, textDecorationLine: 'underline', fontSize: 15 }, heading: { fontSize: 38, fontWeight: '700', letterSpacing: -1.6, color: ink, marginBottom: 12 },
   intro: { color: '#485E54', fontSize: 17, lineHeight: 25, marginBottom: 26 }, card: { padding: 22, gap: 14, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#D0DACF', borderRadius: 18 },
   label: { fontSize: 15, fontWeight: '600', color: ink }, input: { backgroundColor: '#F8FAF7', borderColor: '#A6B7A9', borderRadius: 8, borderWidth: 1, minHeight: 48, paddingHorizontal: 12, color: ink, fontSize: 16 },

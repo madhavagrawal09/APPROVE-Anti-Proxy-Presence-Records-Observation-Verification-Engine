@@ -1,5 +1,7 @@
 # APPROVE
 
+<img src="faculty-web/public/approve-logo.png" alt="APPROVE logo" width="96">
+
 **AI-Powered Participation, Records, Observation & Verification Engine**
 
 APPROVE is a secure, role-based college attendance platform designed to make classroom attendance auditable and more resistant to proxy attendance. The pilot combines short-lived QR challenges, registered-device cryptographic proof, a classroom BLE anchor, and faculty review.
