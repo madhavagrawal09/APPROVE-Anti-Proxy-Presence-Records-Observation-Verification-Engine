@@ -120,7 +120,7 @@ async function run() {
     await student.getByRole('button', {name: 'Sign out'}).click();
     await signIn(student, 'http://127.0.0.1:8081', 'DEMO-02');
     await student.getByRole('button', {name: /^My attendance report/}).click();
-    await expect(student.getByText('100% attendance', {exact:true}).first()).toBeVisible();
+    await expect(student.getByLabel('100% attendance', {exact:true}).first()).toBeVisible();
     console.log('PASS: faculty filtered history and downloaded one roster; each student saw their own corrected or pending semester report.');
     await require('./admin-roster.cjs').verifyAdminRoster(faculty, signIn, expect);
   } finally {
