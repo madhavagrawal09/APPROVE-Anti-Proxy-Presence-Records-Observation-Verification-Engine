@@ -3,7 +3,10 @@ export type Assignment = {
   code: string;
   subject: string;
   section: string;
+  section_id: number;
+  branch: string;
   semester: number;
+  semester_id: number;
   academic_year: string;
 };
 export type Room = { id: number; name: string; building: string | null };
@@ -43,7 +46,10 @@ async function request<T>(path: string, token?: string, body?: object): Promise<
       typeof data.detail === 'string' ? data.detail : 'The request could not be completed.',
     );
   }
-  if (response.headers.get("Content-Type")?.startsWith("text/csv")) return response.blob() as Promise<T>;
+  const media = response.headers.get('Content-Type')?.split(';')[0];
+  if (media === 'text/csv' || media === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') {
+    return response.blob() as Promise<T>;
+  }
   return response.json();
 }
 
@@ -89,7 +95,7 @@ async function openWorkspace<T>(username: string, password: string, path: string
 export function signIn(username: string, password: string) {
   return openWorkspace<Workspace>(username, password, 'faculty/workspace');
 }
-export type RosterSection = { id: number; name: string; branch: string; academic_year: string; semester: number };
+export type RosterSection = { id: number; name: string; branch: string; academic_year: string; semester: number; semester_id: number };
 export function adminSignIn(username: string, password: string) {
   return openWorkspace<RosterSection[]>(username, password, 'admin/sections');
 }

@@ -321,7 +321,7 @@ def section_subjects(section_id: int, response: Response, db: Session = Depends(
 @app.get(cfg.api_v1_prefix + "/admin/sections")
 def roster_sections(response: Response, db: Session = Depends(get_db), actor: User = Depends(admin)):
     query = (select(Section.id, Section.name, Branch.code.label("branch"), Semester.number.label("semester"),
-                    AcademicYear.label.label("academic_year"))
+                    Semester.id.label("semester_id"), AcademicYear.label.label("academic_year"))
              .join(Branch, Branch.id == Section.branch_id)
              .join(Semester, Semester.id == Section.semester_id)
              .join(AcademicYear, AcademicYear.id == Semester.academic_year_id)
@@ -435,10 +435,11 @@ def my_assignments(profile: Faculty = Depends(faculty_profile), db: Session = De
 @app.get(cfg.api_v1_prefix + "/faculty/workspace")
 def faculty_workspace(response: Response, profile: Faculty = Depends(faculty_profile), db: Session = Depends(get_db)):
     assignments = (select(TeachingAssignment.id, Subject.code, Subject.name.label("subject"),
-                          Section.name.label("section"), Semester.number.label("semester"),
-                          AcademicYear.label.label("academic_year"))
+                          Section.name.label("section"), Section.id.label("section_id"), Branch.code.label("branch"),
+                          Semester.number.label("semester"), Semester.id.label("semester_id"), AcademicYear.label.label("academic_year"))
                    .join(Subject, Subject.id == TeachingAssignment.subject_id)
                    .join(Section, Section.id == TeachingAssignment.section_id)
+                   .join(Branch, Branch.id == Section.branch_id)
                    .join(Semester, Semester.id == Section.semester_id)
                    .join(AcademicYear, AcademicYear.id == Semester.academic_year_id)
                    .where(TeachingAssignment.faculty_id == profile.id).order_by(Subject.code, Section.name))
@@ -1035,3 +1036,47 @@ def export_attendance(session: AttendanceSession = Depends(owned_session), db: S
         raise HTTPException(409, "Close the session before exporting attendance")
     return Response(reports.session_csv(db, session.id), media_type="text/csv", headers={
         "Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="attendance-{session.id}.csv"'})
+
+
+SemesterFormat = Literal["csv", "xlsx"]
+
+
+def semester_download(db, semester_id, file_format, *, faculty_id=None, section_id=None):
+    rows = reports.semester_attendance(db, semester_id, faculty_id=faculty_id, section_id=section_id)
+    if rows is None:
+        raise HTTPException(413, "Report exceeds the export limit. Export one section at a time.")
+    if file_format == "csv":
+        data, media = reports.semester_csv(rows), "text/csv"
+    else:
+        data, media = reports.semester_xlsx(rows), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    section = f"-section-{section_id}" if section_id is not None else ""
+    return Response(data, media_type=media, headers={
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": f'attachment; filename="semester-{semester_id}{section}-attendance.{file_format}"',
+    })
+
+
+@app.get(cfg.api_v1_prefix + "/faculty/semesters/{semester_id}/attendance.{file_format}")
+def export_faculty_semester(semester_id: int, file_format: SemesterFormat,
+                            section_id: int | None = Query(None, gt=0),
+                            profile: Faculty = Depends(faculty_profile), db: Session = Depends(get_db)):
+    scope = (select(TeachingAssignment.id).join(Section, Section.id == TeachingAssignment.section_id)
+             .where(TeachingAssignment.faculty_id == profile.id, Section.semester_id == semester_id))
+    if section_id is not None:
+        scope = scope.where(Section.id == section_id)
+    if db.scalar(scope.limit(1)) is None:
+        raise HTTPException(404, "No teaching assignments in this semester or section")
+    return semester_download(db, semester_id, file_format, faculty_id=profile.id, section_id=section_id)
+
+
+@app.get(cfg.api_v1_prefix + "/admin/semesters/{semester_id}/attendance.{file_format}")
+def export_admin_semester(semester_id: int, file_format: SemesterFormat,
+                          section_id: int | None = Query(None, gt=0),
+                          actor: User = Depends(admin), db: Session = Depends(get_db)):
+    if db.get(Semester, semester_id) is None:
+        raise HTTPException(404, "Semester not found")
+    if section_id is not None:
+        section = db.get(Section, section_id)
+        if section is None or section.semester_id != semester_id:
+            raise HTTPException(404, "Section not found in this semester")
+    return semester_download(db, semester_id, file_format, section_id=section_id)

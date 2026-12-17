@@ -116,3 +116,7 @@ Faculty open **Attendance history and reports** from Class sessions, then choose
 Each closed session offers one CSV with enrollment number, student name, and current attendance status. Formula-like identifiers and names are escaped for spreadsheet use. The export omits review reasons, evidence, and credentials.
 
 Students open **My attendance report** from Class check-in to see their own semester totals and subject breakdown. Semester totals weight each eligible closed session equally. Pending and unclassified roster entries are reported separately. Reports reflect subsequent faculty corrections.
+
+**Full-semester export.** Faculty can export all their teaching assignments in a selected academic year and semester; administrators can export all assignments for that semester. Both portals can narrow the export to a section. Reports have one row per student, section and subject, grouped across all eligible closed-session roster snapshots in scope. The percentage is Present ÷ (Present + Absent); pending or unclassified records are counted separately, and a student with no decisions has a blank percentage. Current audited corrections are reflected. Open sessions, students not in the frozen roster, and review reasons or device evidence are excluded.
+
+CSV is UTF-8 with a BOM and Excel workbooks use text cells for enrollment numbers and names. If opening CSV in Excel, import the enrollment number column as text to preserve leading zeros. Choose the Excel option to avoid that step. If a report exceeds 25,000 rows, export by section.
