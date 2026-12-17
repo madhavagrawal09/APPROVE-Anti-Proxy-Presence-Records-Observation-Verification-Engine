@@ -1531,3 +1531,51 @@ def test_reports_separate_classes_and_semesters(client, teaching, database):
     assert [s["id"] for s in last["sessions"]] == session_ids[:1] and last["next_before_id"] is None
     assert client.get(base + "/attendance-summary", headers=teacher).json()["above_75"] == 1
     assert client.get(f"faculty/assignments/{second_id}/attendance-summary", headers=teacher).json()["above_60"] == 0
+
+
+def test_faculty_onboarding_uses_one_time_code_and_scoped_assignment(client):
+    client.headers.update(login(client, ADMIN, PASSWORD))
+    username = "onboarding-fixture"
+    payload = {"username": username, "employee_code": "ONBOARD-1", "full_name": "Fixture Faculty"}
+    assert client.get("admin/faculty", params={"username": username}).status_code == 404
+    faculty = post(client, "admin/faculty", payload)
+    assert faculty["pending_activation"]
+    assert client.post("admin/faculty", json=payload).status_code == 409
+    assert client.post("admin/faculty", json={**payload, "username": "x" * 81}).status_code == 422
+    directory = client.get("admin/faculty", params={"username": username})
+    assert directory.headers["cache-control"] == "no-store"
+    assert directory.json() == {**payload, "user_id": faculty["user_id"],
+                                "is_active": True, "must_change_password": True}
+    assert client.post("auth/login", json={"username": username, "password": PASSWORD}).status_code == 401
+
+    dept = post(client, "departments", {"name": "Onboarding"})
+    branches = [post(client, "branches", {"department_id": dept["id"], "code": code, "name": code})
+                for code in ("FIRST", "OTHER")]
+    year = post(client, "academic-years", {"label": "Onboarding Year"})
+    semester = post(client, "semesters", {"academic_year_id": year["id"], "number": 1})
+    section = post(client, "sections", {"branch_id": branches[0]["id"], "semester_id": semester["id"], "name": "A"})
+    subjects = [post(client, "subjects", {"branch_id": branch["id"], "code": branch["code"], "name": "Fixture"})
+                for branch in branches]
+    assert client.get(f"admin/sections/{section['id']}/subjects").json() == [subjects[0]]
+    assignment = {"faculty_user_id": faculty["user_id"], "section_id": section["id"], "subject_id": subjects[0]["id"]}
+    assert client.post("admin/teaching-assignments", json={**assignment, "subject_id": subjects[1]["id"]}).status_code == 422
+    saved = post(client, "admin/teaching-assignments", assignment)
+    assert client.post("admin/teaching-assignments", json=assignment).status_code == 409
+
+    path = f"admin/users/{faculty['user_id']}/activation"
+    first = post(client, path, {})
+    second = client.post(path, json={})
+    assert second.status_code == 200 and second.headers["cache-control"] == "no-store"
+    def attempt(code):
+        return client.post("auth/activate", json={"code":code, "new_password":PASSWORD})
+    assert attempt(first["code"]).status_code == 400
+    assert attempt(second.json()["code"]).status_code == 200
+    assert attempt(second.json()["code"]).status_code == 400
+    assert not client.get("admin/faculty", params={"username": username}).json()["must_change_password"]
+    assert client.post(path, json={}).status_code == 404
+    client.headers.update(login(client, username, PASSWORD))
+    assert client.get("auth/me").json()["roles"] == ["faculty"]
+    assert [a["id"] for a in client.get("faculty/workspace").json()["assignments"]] == [saved["id"]]
+    assert client.get("admin/faculty", params={"username": username}).status_code == 403
+    assert client.post("admin/faculty", json=payload).status_code == 403
+    assert client.get(f"admin/sections/{section['id']}/subjects").status_code == 403

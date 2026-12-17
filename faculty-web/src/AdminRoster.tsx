@@ -1,5 +1,6 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { ApiError, type AdminAccount, type RosterSection } from './api';
+import { FacultyOnboarding } from './FacultyOnboarding';
 
 type Row = { row: number; enrollment_number: string | null; full_name: string | null; email: string | null; errors: string[] };
 type Batch = { import_id: number; rows: Row[]; status: 'preview' | 'confirmed' };
@@ -193,6 +194,7 @@ export function AdminRoster({ account }: { account: AdminAccount }) {
           <button disabled={busy || !batch.rows.length || invalid > 0} onClick={confirm}>Confirm import</button>}
       </section>}
     </>}
+    <FacultyOnboarding account={account}/>
     <StudentActivation account={account}/>
     <DeviceApprovals account={account}/>
   </main>;

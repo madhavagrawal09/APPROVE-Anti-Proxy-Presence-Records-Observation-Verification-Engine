@@ -26,3 +26,13 @@ Open `/admin` on the same web origin or use **Administrator sign-in** from the f
 In **Activate a student**, enter the student's enrollment number and generate a one-time code. This also works for earlier imports. Confirm the student's identity and hand the code over privately. The student opens **Activate account** in the student app or website, chooses a password, then signs in with the enrollment number. Generating a replacement invalidates the previous code.
 
 In **Device binding requests**, refresh the queue after the student signs into the native app. Verify the student and compare the fingerprint shown on their phone with the request. Review and approve the match, or reject an unexpected request. Approval cannot replace an active registration.
+
+### Faculty onboarding
+
+In the administrator portal, open **Faculty onboarding → Set up faculty**. Create a faculty
+account with a username, full name, and employee code, or load an existing account by username.
+Select a section and one of its branch's subjects, then save the teaching assignment.
+For a newly provisioned account, generate the faculty activation code and hand it off privately
+with the username. Issuing a new code replaces any earlier one. The faculty member chooses
+**Activate faculty account** on the faculty sign-in screen, sets a password, then signs in.
+Faculty do not enroll a device. The student device approval flow is unchanged.

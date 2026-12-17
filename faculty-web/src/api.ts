@@ -95,3 +95,7 @@ export function adminSignIn(username: string, password: string) {
 }
 export type AdminAccount = Awaited<ReturnType<typeof adminSignIn>>;
 export type Account = Awaited<ReturnType<typeof signIn>>;
+
+export function activateAccount(code: string, new_password: string) {
+  return request<{message: string}>('auth/activate', undefined, {code, new_password});
+}
