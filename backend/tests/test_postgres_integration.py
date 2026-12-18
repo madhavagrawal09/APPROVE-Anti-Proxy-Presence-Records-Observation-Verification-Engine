@@ -1021,13 +1021,13 @@ def test_qr_rotation_authorization_and_scope(client, database, teaching, monkeyp
     second = post(client, "faculty/sessions", teaching["start"])["id"]
     path = f"faculty/sessions/{first}/qr"
     start = datetime(2030, 1, 1, tzinfo=timezone.utc)
-    monkeypatch.setattr("app.main.now", lambda: start + timedelta(seconds=29))
+    monkeypatch.setattr("app.main.now", lambda: start + timedelta(seconds=14))
     display = client.get(path)
     assert display.status_code == 200 and display.headers["cache-control"] == "no-store"
     body = {"qr_payload": display.json()["qr_payload"]}
     assert display.json()["scan_payload"] == f"approve:check-in:v1:{first}:{body['qr_payload']}"
-    assert datetime.fromisoformat(display.json()["issued_at"]) == start + timedelta(seconds=29)
-    assert datetime.fromisoformat(display.json()["expires_at"]) == start + timedelta(seconds=30)
+    assert datetime.fromisoformat(display.json()["issued_at"]) == start + timedelta(seconds=14)
+    assert datetime.fromisoformat(display.json()["expires_at"]) == start + timedelta(seconds=15)
     assert client.get(path).json() == display.json()
     assert client.get(path, headers=other_headers).status_code == 404
     assert client.get(path, headers=teaching["student"]).status_code == 403
@@ -1039,7 +1039,7 @@ def test_qr_rotation_authorization_and_scope(client, database, teaching, monkeyp
     assert client.post(path_student, headers=teaching["student"], json={"qr_payload": changed}).status_code == 422
     for target in (second, first):
         if target == first:
-            monkeypatch.setattr("app.main.now", lambda: start + timedelta(seconds=30))
+            monkeypatch.setattr("app.main.now", lambda: start + timedelta(seconds=15))
             assert client.get(path, headers=teaching["teacher"]).json()["qr_payload"] != body["qr_payload"]
         reply = client.post(f"student/sessions/{target}/check-in", headers=teaching["student"], json=body)
         assert reply.status_code == 422 and body["qr_payload"] not in reply.text

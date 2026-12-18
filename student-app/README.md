@@ -35,3 +35,8 @@ Build the native app with Node 24 and the Expo SDK 55 prerequisites: run `npm ci
 The API defines the 16 opaque bytes but does not specify the BLE advertising envelope. Configure the scanner and Android anchor with the same manufacturer company identifier. Set `EXPO_PUBLIC_BLE_COMPANY_ID` to exactly four hexadecimal digits before building/bundling the app; leaving it unset disables room collection. Use an identifier authorized for the actual advertiser. For synthetic local fixtures, use `FFFF`.
 
 Use a manufacturer-specific AD structure (type `FF`) containing the two-byte company ID in little-endian order, the four ASCII bytes `APV1`, and exactly 16 bytes decoded from the API's `ble_payload`. Android's scanner API supplies the company ID separately; CoreBluetooth includes it at the start of the manufacturer data. The marker is a format discriminator. The server authenticates the current room/session token. Build the matching [Android room anchor](../room-anchor/README.md) with the same company identifier. Nearby-room interoperability and phone permission behavior still require a hardware rehearsal.
+
+The first expired/invalid classroom QR keeps the camera open for up to 20 seconds.
+The app retries once when it reads a different QR for the same session. It does
+not resend the rejected code. If the fresh scan cannot be accepted, the attempt
+remains available for faculty review; students can rescan manually.

@@ -74,7 +74,7 @@ async function run() {
       const button = scan === 0 ? /^Open scanner/ : /^Rescan classroom QR/;
       await student.getByRole('button', {name: button}).click();
       const expired = student.getByText('Scan a fresh code', {exact: true});
-      await expect(receipt.or(expired)).toBeVisible({timeout: 20000});
+      await expect(receipt.or(expired)).toBeVisible({timeout: 25000});
       if (await receipt.isVisible()) break;
     }
     await expect(receipt).toBeVisible();

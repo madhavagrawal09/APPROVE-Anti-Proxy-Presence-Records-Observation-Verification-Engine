@@ -1,10 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Image, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StatusBar,
   StyleSheet, Text, TextInput, View } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { DeviceEnrollment, NativeEvidence } from './src/NativeEvidence';
 import { Auth, ConnectionUnconfirmed, parseScan, type SavedCheckIn, SignInRequired, studentApi, validSession } from './src/api';
+import { freshRetry, qrRetryWaitMs, type QrRetry } from './src/qrRetry';
 import { AttendanceReport } from './src/AttendanceReport';
 import { DemoPrivacyNotice } from './src/DemoPrivacyNotice';
 
@@ -92,6 +93,8 @@ function SignIn({ onLogin, notice }: { onLogin: (auth: Auth) => void; notice: st
 
 type Screen =
   | { kind: 'ready' | 'camera' | 'waiting' | 'report' }
+  | { kind: 'camera-submit' }
+  | { kind: 'camera-retry'; retry: QrRetry }
   | { kind: 'legacy'; proof: string }
   | { kind: 'pending' | 'present'; session: string; at: string }
   | { kind: 'rescan'; session: string }
@@ -119,13 +122,15 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
     } catch { if (mounted.current) set({ kind: 'error', text: 'Camera access is unavailable on this device.' }); }
     finally { gate.current = false; }
   }
-  async function send(id: string, proof: string) {
-    set({ kind: 'waiting' });
+  async function send(id: string, proof: string, camera?: 'first' | 'retry') {
+    set({ kind: camera ? 'camera-submit' : 'waiting' });
     try {
       const result = await studentApi(base).checkIn(auth, id, proof);
       if (!mounted.current) return;
       if (result.kind === 'pending' || result.kind === 'present') set({ ...result, session: id });
-      else if (result.kind === 'rescan') set({ kind: 'rescan', session: id });
+      else if (result.kind === 'rescan') set(camera === 'first'
+        ? { kind: 'camera-retry', retry: { session: id, proof } }
+        : { kind: 'rescan', session: id });
       else set({ kind: 'error', text: result.message });
     } catch (err) {
       if (!mounted.current) return;
@@ -155,15 +160,35 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
     } finally { gate.current = false; }
   }
   function scanned(data: string) {
-    if (gate.current || screen.kind !== 'camera') return;
-    gate.current = true;
+    if (gate.current || (screen.kind !== 'camera' && screen.kind !== 'camera-retry')) return;
     const scan = parseScan(data);
-    if (scan?.session) { void send(scan.session, scan.proof); return; }
+    if (screen.kind === 'camera-retry') {
+      if (!freshRetry(screen.retry, scan)) return;
+      gate.current = true;
+      void send(screen.retry.session, scan.proof, 'retry');
+      return;
+    }
+    gate.current = true;
+    if (scan?.session) { void send(scan.session, scan.proof, 'first'); return; }
     set(scan ? { kind: 'legacy', proof: scan.proof } : { kind: 'error', text: 'Use the APPROVE classroom QR shown by your faculty member.' });
     setSession(''); // Keep duplicate camera events out until this camera unmounts.
   }
-  useEffect(() => { if (screen.kind !== 'waiting' && screen.kind !== 'camera' && !(screen.kind === 'recover' && screen.checking)) gate.current = false; }, [screen]);
-  const titles = { ready: 'Class check-in', camera: 'Scan classroom QR', waiting: 'Checking in…', report: 'My attendance report', legacy: 'Session number',
+  // The web camera starts its scanner loop once. Forward its callback to the
+  // current state without restarting the camera or accepting an older handler.
+  const scanHandler = useRef(scanned);
+  useLayoutEffect(() => { scanHandler.current = scanned; });
+  useEffect(() => {
+    if (screen.kind !== 'waiting' && screen.kind !== 'camera' && screen.kind !== 'camera-submit'
+        && !(screen.kind === 'recover' && screen.checking)) gate.current = false;
+    if (screen.kind !== 'camera-retry') return;
+    const timer = setTimeout(() => {
+      if (!gate.current) set({ kind: 'rescan', session: screen.retry.session });
+    }, qrRetryWaitMs);
+    return () => clearTimeout(timer);
+  }, [screen]);
+  const cameraActive = screen.kind === 'camera' || screen.kind === 'camera-submit' || screen.kind === 'camera-retry';
+  const titles = { ready: 'Class check-in', camera: 'Scan classroom QR', 'camera-submit': 'Checking in…',
+    'camera-retry': 'Scan classroom QR', waiting: 'Checking in…', report: 'My attendance report', legacy: 'Session number',
     present: 'Present', pending: 'Pending review', recover: 'Check-in not confirmed', rescan: 'Scan a fresh code', error: 'Request unavailable' };
   return <>
     <Text accessibilityRole="header" style={s.heading}>{screen.kind === 'recover' && screen.status?.status === 'PRESENT'
@@ -182,13 +207,20 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
     </View>}
     {screen.kind === 'report' && <AttendanceReport base={base} auth={auth} expire={expire}
       onBack={() => set({kind: 'ready'})}/>}
-    {screen.kind === 'camera' && <>
-      <Text style={s.intro}>Keep the classroom code inside the frame.</Text>
+    {cameraActive && <>
+      <Text accessibilityLiveRegion="polite" style={s.intro}>{screen.kind === 'camera-retry'
+        ? 'That code expired or was invalid. Keep pointing at the display for the next code.'
+        : 'Keep the classroom code inside the frame.'}</Text>
       <View style={s.camera}>{foreground && <CameraView style={StyleSheet.absoluteFill} facing="back"
-        barcodeScannerSettings={{ barcodeTypes: ['qr'] }} onBarcodeScanned={({ data }) => scanned(data)}
-        onMountError={() => set({ kind: 'error', text: 'The camera could not start. Check camera access and try again.' })}/>}
+        barcodeScannerSettings={{ barcodeTypes: ['qr'] }} onBarcodeScanned={({ data }) => scanHandler.current(data)}
+        onMountError={() => { if (screen.kind === 'camera')
+          set({ kind: 'error', text: 'The camera could not start. Check camera access and try again.' }); }}/>}
         <View pointerEvents="none" style={s.frame}/></View>
-      <Button secondary label="Cancel scan" onPress={() => set({ kind: 'ready' })}/>
+      {screen.kind === 'camera-submit' && <ActivityIndicator accessibilityLabel="Checking in…" color={ink}/>}
+      <Button secondary label="Cancel scan" disabled={screen.kind === 'camera-submit'} onPress={() => {
+        if (!gate.current) set(screen.kind === 'camera-retry'
+          ? { kind: 'rescan', session: screen.retry.session } : { kind: 'ready' });
+      }}/>
     </>}
     {screen.kind === 'waiting' && <ActivityIndicator accessibilityLabel={titles[screen.kind]} color={ink}/>}
     {screen.kind === 'legacy' && <View style={s.card}><Text style={s.copy}>This classroom code needs a session number. Ask your faculty member for it.</Text>
@@ -258,18 +290,22 @@ export default function App() {
     </KeyboardAvoidingView></SafeAreaView></SafeAreaProvider>;
 }
 
+const webTheme = Platform.OS === 'web';
 const s = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#F3F6FB' },
+  safe: { flex: 1, backgroundColor: webTheme ? '#F1F5FD' : '#F3F6FB' },
   page: { flexGrow: 1, alignItems: 'center', paddingHorizontal: 20, paddingBottom: 42 },
   shell: { width: '100%', maxWidth: 480 },
   nav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10,
-    paddingVertical: 18, borderBottomWidth: 1, borderColor: '#D6DFEB', marginBottom: 28 },
+    paddingVertical: webTheme ? 12 : 18, borderBottomWidth: 1,
+    borderColor: webTheme ? '#334872' : '#D6DFEB', marginBottom: webTheme ? 14 : 28,
+    ...(webTheme ? { marginTop: 10, paddingHorizontal: 14, backgroundColor: '#111D3C',
+      borderRadius: 15, boxShadow: '0 5px 15px #263e6722' } : {}) },
   brand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   brandLogo: { width: 40, height: 40, borderRadius: 9 },
-  wordmark: { fontSize: 17, color: ink, fontWeight: '800', letterSpacing: 1.9 },
-  link: { color: '#20458F', textDecorationLine: 'underline', fontSize: 15, paddingVertical: 8 },
+  wordmark: { fontSize: 17, color: webTheme ? '#FFFFFF' : ink, fontWeight: '800', letterSpacing: 1.9 },
+  link: { color: webTheme ? '#E7ECFF' : '#20458F', textDecorationLine: 'underline', fontSize: 15, paddingVertical: 8 },
   eyebrow: { textTransform: 'uppercase', color: '#31588E', letterSpacing: 1.5, fontSize: 11, fontWeight: '700', marginBottom: 8 },
-  heading: { fontSize: 38, fontWeight: '700', letterSpacing: -1.7, color: ink, marginBottom: 11 },
+  heading: { fontSize: webTheme ? 30 : 38, fontWeight: '700', letterSpacing: webTheme ? -1 : -1.7, color: ink, marginBottom: 11 },
   intro: { color: '#465971', fontSize: 16, lineHeight: 24, marginBottom: 18 },
   card: { padding: 19, gap: 12, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#D6DFEB',
     borderRadius: 16, marginBottom: 10 },
@@ -285,13 +321,15 @@ const s = StyleSheet.create({
   value: { color: ink, fontSize: 16, fontWeight: '600', flexShrink: 1 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
     borderTopWidth: 1, borderColor: '#D6DFEB', paddingTop: 12, gap: 12 },
-  scanCard: { backgroundColor: '#E4EDFE', borderColor: '#CBDDF9', borderWidth: 1,
-    padding: 19, borderRadius: 16, gap: 8, marginBottom: 12 },
-  scanTitle: { color: ink, fontSize: 23, fontWeight: '700', letterSpacing: -.5 },
-  supporting: { color: '#354F73', fontSize: 15, lineHeight: 22 },
+  scanCard: { backgroundColor: webTheme ? '#182950' : '#E4EDFE',
+    borderColor: webTheme ? '#485D9A' : '#CBDDF9', borderWidth: 1,
+    padding: webTheme ? 15 : 19, borderRadius: webTheme ? 20 : 16, gap: 8, marginBottom: 12,
+    ...(webTheme ? { boxShadow: '0 8px 18px #223b702d' } : {}) },
+  scanTitle: { color: webTheme ? '#FFFFFF' : ink, fontSize: 23, fontWeight: '700', letterSpacing: -.5 },
+  supporting: { color: webTheme ? '#E7ECFF' : '#354F73', fontSize: 15, lineHeight: 22 },
   scanSymbol: { backgroundColor: '#FFF', borderColor: '#BDCCE0', borderWidth: 1, borderRadius: 12,
-    width: 46, height: 46, alignItems: 'center', justifyContent: 'center' },
-  scanGlyph: { fontSize: 32, color: brand }, utility: { gap: 9, marginTop: 4 },
+    width: webTheme ? 39 : 46, height: webTheme ? 39 : 46, alignItems: 'center', justifyContent: 'center' },
+  scanGlyph: { fontSize: webTheme ? 28 : 32, color: brand }, utility: { gap: 9, marginTop: 4 },
   camera: { aspectRatio: 1, width: '100%', backgroundColor: '#101F36', alignItems: 'center',
     justifyContent: 'center', borderRadius: 16, overflow: 'hidden', marginBottom: 10 },
   frame: { width: '68%', height: '68%', borderRadius: 14, borderColor: '#FFF', borderWidth: 3 },

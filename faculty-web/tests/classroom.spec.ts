@@ -34,7 +34,7 @@ test('a failed rotation clears the display and a closed class cannot redisplay i
           json: {
             scan_payload: payload,
             issued_at: '2030-01-01T00:00:00Z',
-            expires_at: '2030-01-01T00:00:30Z',
+            expires_at: '2030-01-01T00:00:15Z',
           },
         });
       }
@@ -56,7 +56,7 @@ test('a failed rotation clears the display and a closed class cannot redisplay i
     .filter({ has: page.locator('title', { hasText: 'Student check-in code' }) });
   await expect(qr).toBeVisible();
   const first = await qr.innerHTML();
-  await page.clock.fastForward(30001);
+  await page.clock.fastForward(15001);
   await expect(page.getByText('Code unavailable. Reconnecting…')).toBeVisible();
   await expect(qr).toHaveCount(0);
   await page.clock.fastForward(2501);
@@ -66,7 +66,7 @@ test('a failed rotation clears the display and a closed class cannot redisplay i
   await expect(qr).toHaveCount(0);
   await page.getByRole('button', { name: 'Confirm close' }).click();
   await expect(page.getByRole('status').filter({hasText:'Class closed'})).toContainText('Class closed');
-  await page.clock.fastForward(30001);
+  await page.clock.fastForward(15001);
   expect(issued).toBe(3);
 });
 
@@ -90,7 +90,7 @@ test('projector view shows only the class QR and hides private controls', async 
     }
     if (path === 'faculty/sessions/3/qr') return route.fulfill({json:{
       scan_payload:'approve:check-in:v1:3:qr1.'+'a'.repeat(64),
-      issued_at:'2030-01-01T00:00:00Z',expires_at:'2030-01-01T00:00:30Z',
+      issued_at:'2030-01-01T00:00:00Z',expires_at:'2030-01-01T00:00:15Z',
     }});
     throw new Error('Unexpected route '+path);
   });

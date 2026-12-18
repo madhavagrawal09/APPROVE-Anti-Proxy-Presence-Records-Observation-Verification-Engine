@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import '@fontsource/dm-sans/400.css';
 import '@fontsource/dm-sans/600.css';
 import './style.css';
+import './design-lab.css';
 import { History } from './History';
 import { activateAccount, adminSignIn, signIn, type AdminAccount, type Account, type ClassSession } from './api';
 import { AdminRoster } from './AdminRoster';
