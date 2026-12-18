@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AdminAccount } from './api';
+import { DirectoryEdit, type EditTarget } from './DirectoryEdit';
 
 const size = 25;
 type Student = {student_id:number; full_name:string; enrollment_number:string; section_id:number | null;
@@ -58,6 +59,18 @@ function StudentDirectory({account}: {account:AdminAccount}) {
   if (section) params.set('section_id',section);
   const {result,reload} = useDirectory<Student>(account.read,'admin/directory/students?' + params);
   const data = result?.data;
+  const [editor,setEditor] = useState<EditTarget>();
+  const [notice,setNotice] = useState('');
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  function openEdit(target: EditTarget, button: HTMLButtonElement) {
+    trigger.current = button; setNotice(''); setEditor(target);
+  }
+  function endEdit(message?:string) {
+    setEditor(undefined);
+    if (message) { setNotice(message); reload(); }
+    else requestAnimationFrame(() => trigger.current?.focus());
+  }
+
   const resetSection = () => {setSection('');setOffset(0);};
   return <section className="card" aria-labelledby="student-directory">
     <h2 id="student-directory">Students</h2>
@@ -77,12 +90,18 @@ function StudentDirectory({account}: {account:AdminAccount}) {
         <option value="">All sections</option>{sections.map(s => <option key={s.id} value={s.id}>
           {s.name} · {s.branch} · Sem {s.semester} · {s.academic_year}</option>)}</select></label>
     </div>
+    {notice && <p role="status">{notice}</p>}
+    {editor && <DirectoryEdit key={editor.action + ':' + editor.id} target={editor} account={account}
+      cancel={() => endEdit()} changed={endEdit}/>}
     <DirectoryStatus result={result} reload={reload}/>
     {!!data?.rows.length && <div className="roster-table"><table aria-label="Student directory">
-      <thead><tr>{['Name','Enrollment number','Academic year','Semester','Branch','Section'].map(h => <th key={h} scope="col">{h}</th>)}</tr></thead>
+      <thead><tr>{['Name','Enrollment number','Academic year','Semester','Branch','Section','Actions'].map(h => <th key={h} scope="col">{h}</th>)}</tr></thead>
       <tbody>{data.rows.map(r => <tr key={r.student_id + ':' + r.section_id}>
         <th scope="row">{r.full_name}</th><td>{r.enrollment_number}</td><td>{r.academic_year ?? '—'}</td>
-        <td>{r.semester ?? '—'}</td><td>{r.branch ?? '—'}</td><td>{r.section ?? 'Not assigned'}</td>
+        <td>{r.semester ?? '—'}</td><td>{r.branch ?? '—'}</td><td>{r.section ?? 'Not assigned'}</td><td>
+          <button type="button" className="secondary" disabled={!!editor} aria-label={`Correct name for ${r.full_name}`}
+            onClick={e => openEdit({id:r.student_id,name:r.full_name,kind:'students',action:'name'}, e.currentTarget)}>Correct name</button>
+        </td>
       </tr>)}</tbody>
     </table></div>}
     {data && (data.has_more || offset > 0) && <Pager offset={offset} more={data.has_more} setOffset={setOffset}/>}
@@ -95,6 +114,18 @@ function FacultyDirectory({account}: {account:AdminAccount}) {
   const params = new URLSearchParams({q:query,offset:String(offset),limit:String(size)});
   const {result,reload} = useDirectory<Faculty>(account.read,'admin/directory/faculty?' + params);
   const data = result?.data;
+  const [editor,setEditor] = useState<EditTarget>();
+  const [notice,setNotice] = useState('');
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  function openEdit(target: EditTarget, button: HTMLButtonElement) {
+    trigger.current = button; setNotice(''); setEditor(target);
+  }
+  function endEdit(message?:string) {
+    setEditor(undefined);
+    if (message) { setNotice(message); reload(); }
+    else requestAnimationFrame(() => trigger.current?.focus());
+  }
+
   return <section className="card" aria-labelledby="faculty-directory">
     <h2 id="faculty-directory">Faculty</h2>
     <form onSubmit={e => {e.preventDefault();setQuery(search.trim());setOffset(0);}}>
@@ -102,12 +133,21 @@ function FacultyDirectory({account}: {account:AdminAccount}) {
         placeholder="Name or employee code" onChange={e => setSearch(e.target.value)}/></label>
       <button type="submit">Search faculty</button>
     </form>
+    {notice && <p role="status">{notice}</p>}
+    {editor && <DirectoryEdit key={editor.action + ':' + editor.id} target={editor} account={account}
+      cancel={() => endEdit()} changed={endEdit}/>}
     <DirectoryStatus result={result} reload={reload}/>
     {!!data?.rows.length && <div className="roster-table"><table aria-label="Faculty directory">
-      <thead><tr><th scope="col">Name</th><th scope="col">Employee code</th><th scope="col">Teaching assignments</th></tr></thead>
+      <thead><tr><th scope="col">Name</th><th scope="col">Employee code</th><th scope="col">Teaching assignments</th><th scope="col">Actions</th></tr></thead>
       <tbody>{data.rows.map(r => <tr key={r.id}><th scope="row">{r.full_name}</th><td>{r.employee_code}</td>
         <td>{r.assignments.length ? <ul>{r.assignments.map(a => <li key={a.id}>{a.subject} ({a.subject_code}) ·
           {' '}{a.branch} / {a.section} · Sem {a.semester} · {a.academic_year}</li>)}</ul> : 'No teaching assignments'}</td>
+        <td><div className="actions">
+          <button type="button" className="secondary" disabled={!!editor} aria-label={`Correct name for ${r.full_name}`}
+            onClick={e => openEdit({id:r.id,name:r.full_name,kind:'faculty',action:'name'}, e.currentTarget)}>Correct name</button>
+          <button type="button" className="secondary" disabled={!!editor} aria-label={`Add assignment for ${r.full_name}`}
+            onClick={e => openEdit({id:r.id,name:r.full_name,kind:'faculty',action:'assign'}, e.currentTarget)}>Add assignment</button>
+        </div></td>
       </tr>)}</tbody>
     </table></div>}
     {data && (data.has_more || offset > 0) && <Pager offset={offset} more={data.has_more} setOffset={setOffset}/>}

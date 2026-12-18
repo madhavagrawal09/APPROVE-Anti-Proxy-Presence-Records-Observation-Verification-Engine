@@ -49,5 +49,13 @@ Open **Directory** in the administrator workspace. **Students** searches names a
 enrollment numbers and filters active enrollments by year, semester, branch, and
 section. A student with no active enrollment appears as not assigned when filters
 are clear. **Faculty** searches names and employee codes and lists recorded
-teaching assignments by subject, section, and term. Both views are read-only,
+teaching assignments by subject, section, and term. Both views are
 paginated, and restricted to signed-in administrators.
+
+For a name correction, select **Correct name** in a directory row and enter the
+corrected value and the reason. A stale edit asks you to reload instead of
+overwriting a newer correction. **Add assignment** on a faculty row validates
+the subject and section and requires a reason. Both actions are audited.
+Neither action changes sign-in credentials, device approvals, enrollment
+membership, or past attendance decisions. Removing assignments and transferring
+students aren't part of this release.

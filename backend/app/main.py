@@ -329,6 +329,48 @@ def section_subjects(section_id: int, response: Response, db: Session = Depends(
                       .order_by(Subject.code)).mappings().all()
 
 
+DirectoryReason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
+
+
+class DirectoryNameEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_name: str = Field(min_length=1, max_length=160)
+    full_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+    reason: DirectoryReason
+
+
+def correct_directory_name(db, actor, model, entity_type, record_id, data):
+    if data.full_name == data.expected_name:
+        raise HTTPException(422, "Enter a different name")
+    changed_id = db.scalar(update(model).where(
+        model.id == record_id, model.full_name == data.expected_name
+    ).values(full_name=data.full_name).returning(model.id))
+    if changed_id is None:
+        if db.get(model, record_id) is None:
+            raise HTTPException(404, "Directory record not found")
+        raise HTTPException(409, "The name changed. Reload the directory and review the current value.")
+    db.add(AuditLog(actor_user_id=actor.id, action="directory.name.correct", entity_type=entity_type,
+                    entity_id=str(record_id), details=json.dumps({
+                        "previous_name": data.expected_name, "full_name": data.full_name, "reason": data.reason,
+                    }, ensure_ascii=False)))
+    db.commit()
+    return {"id": changed_id, "full_name": data.full_name}
+
+
+@app.post(cfg.api_v1_prefix + "/admin/directory/students/{record_id}/name")
+def correct_student_name(record_id: int, data: DirectoryNameEdit, response: Response,
+                         actor: User = Depends(admin), db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    return correct_directory_name(db, actor, Student, "student", record_id, data)
+
+
+@app.post(cfg.api_v1_prefix + "/admin/directory/faculty/{record_id}/name")
+def correct_faculty_name(record_id: int, data: DirectoryNameEdit, response: Response,
+                         actor: User = Depends(admin), db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    return correct_directory_name(db, actor, Faculty, "faculty", record_id, data)
+
+
 @app.get(cfg.api_v1_prefix + "/admin/directory/students")
 def admin_student_directory(
     response: Response, q: Annotated[str, Query(max_length=100)] = "",
@@ -443,8 +485,31 @@ def faculty_profile(user: User = Depends(current_user), db: Session = Depends(ge
 @app.post(cfg.api_v1_prefix + "/admin/teaching-assignments")
 def assign_teaching(data: AssignmentInput, actor: User = Depends(admin), db: Session = Depends(get_db)):
     profile = db.query(Faculty).filter_by(user_id=data.faculty_user_id).first()
-    section = db.get(Section, data.section_id)
-    subject = db.get(Subject, data.subject_id)
+    return save_teaching_assignment(db, actor, profile, data.section_id, data.subject_id)
+
+
+class DirectoryAssignmentInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    section_id: int = Field(gt=0)
+    subject_id: int = Field(gt=0)
+    reason: DirectoryReason
+
+
+@app.post(cfg.api_v1_prefix + "/admin/directory/faculty/{record_id}/assignments")
+def assign_from_directory(record_id: int, data: DirectoryAssignmentInput, response: Response,
+                          actor: User = Depends(admin), db: Session = Depends(get_db)):
+    profile = db.scalar(select(Faculty).join(User, User.id == Faculty.user_id).where(
+        Faculty.id == record_id, User.is_active.is_(True),
+    ))
+    if profile is None or "faculty" not in roles(db, profile.user_id):
+        raise HTTPException(404, "Active faculty record not found")
+    response.headers["Cache-Control"] = "no-store"
+    return save_teaching_assignment(db, actor, profile, data.section_id, data.subject_id, reason=data.reason)
+
+
+def save_teaching_assignment(db, actor, profile, section_id, subject_id, *, reason=None):
+    section = db.get(Section, section_id)
+    subject = db.get(Subject, subject_id)
     if not profile or not section or not subject:
         raise HTTPException(404, "Faculty, section or subject not found")
     if section.branch_id != subject.branch_id:
@@ -457,7 +522,8 @@ def assign_teaching(data: AssignmentInput, actor: User = Depends(admin), db: Ses
         db.rollback()
         raise HTTPException(409, "Teaching assignment conflicts with existing data")
     db.add(AuditLog(actor_user_id=actor.id, action="teaching_assignment.create", entity_type="teaching_assignment",
-                    entity_id=str(assignment.id)))
+                    entity_id=str(assignment.id),
+                    details=json.dumps({"reason": reason}) if reason is not None else None))
     db.commit()
     return {"id": assignment.id}
 

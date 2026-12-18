@@ -1878,3 +1878,66 @@ def test_admin_directory_lists_student_enrollments_and_faculty_assignments(clien
     assignment, = profile["assignments"]
     assert assignment["subject"] == "Test subject" and assignment["section"] == "Test Section"
     assert client.get(faculty, params={"q": "unassigned"}).json()["rows"][0]["assignments"] == []
+
+
+def test_admin_directory_writes_are_audited_and_preserve_attendance(client, teaching, database):
+    from app.db import CredentialState, Faculty
+
+    section = teaching["assignment"]["section_id"]
+    target = client.get("admin/directory/students", params={"q": "test-01"}).json()["rows"][0]
+    faculty = client.get("admin/directory/faculty", params={"q": "teacher"}).json()["rows"][0]
+    faculty_id = faculty["id"]
+    student_id = target["student_id"]
+    name_path = f"admin/directory/students/{student_id}/name"
+    faculty_name_path = f"admin/directory/faculty/{faculty_id}/name"
+    assignment_path = f"admin/directory/faculty/{faculty_id}/assignments"
+    new_subject = post(client, "subjects", {"branch_id": teaching["branch_id"], "name": "Another subject", "code": "OTHER"})
+    name = {"expected_name": target["full_name"], "full_name": "Corrected Name", "reason": "Verified roster spelling"}
+    faculty_name = {"expected_name": faculty["full_name"], "full_name": "Corrected Teacher", "reason": "Verified staff records"}
+    assignment = {"section_id": section, "subject_id": new_subject["id"], "reason": "Approved timetable"}
+    for endpoint, payload in ((name_path, name), (faculty_name_path, faculty_name), (assignment_path, assignment)):
+        assert TestClient(app, base_url="http://testserver/api/v1/").post(endpoint, json=payload).status_code == 401
+        for key in ("student", "teacher"):
+            assert client.post(endpoint, json=payload, headers=teaching[key]).status_code == 403
+        assert client.post(endpoint, json={**payload, "reason": "   "}).status_code == 422
+
+    opened = client.post("faculty/sessions", json=teaching["start"], headers=teaching["teacher"])
+    assert opened.status_code == 200
+    session_id = opened.json()["id"]
+    assert client.post(f"faculty/sessions/{session_id}/close", headers=teaching["teacher"]).status_code == 200
+
+    def original_state(db):
+        student = db.get(Student, student_id)
+        credentials = db.get(CredentialState, student.user_id)
+        outcome = db.get(AttendanceOutcome, (session_id, student_id))
+        enrollment = db.query(Enrollment).filter_by(student_id=student_id, section_id=section).one()
+        user = db.get(User, student.user_id)
+        return (student.enrollment_number, user.username, user.password_hash, credentials.version,
+                credentials.pending, enrollment.is_active, outcome.status)
+    with database() as db:
+        before = original_state(db)
+
+    denied = client.post(name_path, json={**name, "enrollment_number": "not-allowed"})
+    assert denied.status_code == 422
+    assert client.post(name_path, json=name).json()["full_name"] == "Corrected Name"
+    assert client.post(name_path, json={**name, "full_name": "A stale edit"}).status_code == 409
+    assert client.post(faculty_name_path, json=faculty_name).json()["full_name"] == "Corrected Teacher"
+    added = client.post(assignment_path, json=assignment)
+    assert added.status_code == 200
+    assignment_id = added.json()["id"]
+    assert client.post(assignment_path, json=assignment).status_code == 409
+    assert client.get("admin/directory/students", params={"q": "test-01"}).json()["rows"][0]["full_name"] == "Corrected Name"
+    faculty_row = client.get("admin/directory/faculty", params={"q": "t1"}).json()["rows"][0]
+    assert faculty_row["full_name"] == "Corrected Teacher"
+    assert {row["id"] for row in faculty_row["assignments"]} == {teaching["start"]["assignment_id"], assignment_id}
+
+    with database() as db:
+        assert original_state(db) == before
+        assert db.get(Faculty, faculty_id).employee_code == "T1"
+        events = db.query(AuditLog).filter_by(action="directory.name.correct").all()
+        assert len(events) == 2 and all(e.actor_user_id and e.created_at for e in events)
+        student_event = next(e for e in events if e.entity_type == "student")
+        assert json.loads(student_event.details) == {"previous_name": name["expected_name"],
+                                                     "full_name": name["full_name"], "reason": name["reason"]}
+        assignment_event = db.query(AuditLog).filter_by(action="teaching_assignment.create", entity_id=str(assignment_id)).one()
+        assert json.loads(assignment_event.details)["reason"] == assignment["reason"]
