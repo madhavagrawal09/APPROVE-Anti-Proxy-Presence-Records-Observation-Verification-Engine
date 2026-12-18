@@ -58,13 +58,14 @@ function Activate({ done }: {done: (activated: boolean) => void}) {
 function SignIn({ onLogin, notice }: { onLogin: (auth: Auth) => void; notice: string }) {
   const [username, setUsername] = useState(''), [password, setPassword] = useState('');
   const [error, setError] = useState(notice), [busy, setBusy] = useState(false);
+  const [warming, setWarming] = useState(false);
   const [activating, setActivating] = useState(false), [activated, setActivated] = useState(false);
   const lock = useRef(false);
   async function submit() {
     if (lock.current || !username.trim() || !password) return;
     lock.current = true; setBusy(true); setError(''); setActivated(false);
-    try { onLogin(await studentApi(base).signIn(username.trim(), password)); }
-    catch (err) { setError(message(err)); } finally { lock.current = false; setBusy(false); }
+    try { onLogin(await studentApi(base).signIn(username.trim(), password, () => setWarming(true))); }
+    catch (err) { setError(message(err)); } finally { lock.current = false; setWarming(false); setBusy(false); }
   }
   if (activating) return <Activate done={success => { setActivating(false); setActivated(success); }}/>;
   return <>
@@ -73,12 +74,13 @@ function SignIn({ onLogin, notice }: { onLogin: (auth: Auth) => void; notice: st
     {activated && <Text accessibilityLiveRegion="polite" style={s.copy}>Account activated. Sign in with your student username and new password.</Text>}
     <View style={s.card}>
       <Text style={s.label}>Username</Text>
-      <TextInput accessibilityLabel="Username" style={s.input} value={username} autoCapitalize="none"
+      <TextInput accessibilityLabel="Username" style={s.input} value={username} editable={!busy} autoCapitalize="none"
         autoCorrect={false} autoComplete="username" placeholder="Your username" placeholderTextColor="#62756D" onChangeText={setUsername}/>
       <Text style={s.label}>Password</Text>
-      <TextInput accessibilityLabel="Password" style={s.input} value={password} secureTextEntry autoComplete="current-password"
+      <TextInput accessibilityLabel="Password" style={s.input} value={password} editable={!busy} secureTextEntry autoComplete="current-password"
         autoCapitalize="none" placeholder="Your password" placeholderTextColor="#62756D" onChangeText={setPassword} onSubmitEditing={submit}/>
       {!!error && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
+      {warming && <Text accessibilityLiveRegion="polite" style={s.copy}>Starting the attendance service. Your sign-in will continue automatically.</Text>}
       <Button label={busy ? 'Signing in…' : 'Sign in'} disabled={busy || !username.trim() || !password} onPress={submit}/>
     </View>
     <Button secondary label="Activate account" disabled={busy} onPress={() => {

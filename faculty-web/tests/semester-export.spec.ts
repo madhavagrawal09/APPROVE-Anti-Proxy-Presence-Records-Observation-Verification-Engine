@@ -10,6 +10,7 @@ for (const role of ['faculty', 'admin'] as const) {
     }));
     await page.route('**/api/v1/**', async route => {
       const req = route.request(), url = new URL(req.url()), path = url.pathname;
+      if (path.endsWith('/auth/ready')) return route.fulfill({json: {status:'ready'}});
       if (path.endsWith('/auth/login')) return route.fulfill({json:{access_token:role,refresh_token:'fixture'}});
       expect(req.headers().authorization).toBe(`Bearer ${role}`);
       if (path.endsWith('/admin/sections')) return route.fulfill({json:sections});

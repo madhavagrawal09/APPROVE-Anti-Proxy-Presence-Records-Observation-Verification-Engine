@@ -74,11 +74,12 @@ test('student sign-in confirms role through the API and releases a nonstudent re
   const calls: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     const path = new URL(url).pathname; calls.push(path);
+    if (path.endsWith('/ready')) return Response.json({status:'ready'});
     return Response.json(path.endsWith('/login') ? { access_token: 'synthetic', refresh_token: 'synthetic-refresh' }
       : path.endsWith('/me') ? { roles: ['faculty'], username: 'faculty-fixture' } : {});
   });
   await assert.rejects(api.signIn('faculty-fixture', 'fixture'), /student account/i);
-  assert.deepEqual(calls, ['/api/v1/auth/login', '/api/v1/auth/me', '/api/v1/auth/logout']);
+  assert.deepEqual(calls, ['/api/v1/auth/ready', '/api/v1/auth/login', '/api/v1/auth/me', '/api/v1/auth/logout']);
 });
 
 test('room evidence requires a 16-byte token and server confirmation for the same pending session', async t => {
@@ -139,4 +140,54 @@ test('unregistered devices and expired sign-in do not trigger local signing', as
   status = 401;
   await assert.rejects(api.addDevice(auth, '12', sign), SignInRequired);
   assert.equal(signed, false);
+});
+
+test('cold sign-in waits for ready, then submits credentials only once', async t => {
+  let probes = 0, posts = 0, waiting = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/auth/ready')) {
+      assert.equal(init.body, undefined);
+      assert.equal(new Headers(init.headers).has('Authorization'), false);
+      if (++probes === 1) return new Response('<html>Starting</html>', {status: 200});
+      return Response.json({status:'ready'});
+    }
+    if (url.endsWith('/auth/login')) {
+      assert.equal(probes, 2);
+      posts++;
+      return Response.json({access_token:'fixture'});
+    }
+    return Response.json({username:'student-fixture', roles:['student']});
+  });
+  assert.equal((await api.signIn('student-fixture','fixture', () => waiting++)).username, 'student-fixture');
+  assert.equal(posts, 1);
+  assert.equal(waiting, 1);
+});
+
+test('wrong password and rate limiting never resend credentials', async t => {
+  let posts = 0, code = 401;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.endsWith('/auth/ready')) return Response.json({status:'ready'});
+    assert.ok(url.endsWith('/auth/login'));
+    posts++;
+    return Response.json({}, {status:code});
+  });
+  await assert.rejects(api.signIn('student-fixture','wrong'), /username and password/);
+  assert.equal(posts, 1);
+  code = 429;
+  await assert.rejects(api.signIn('student-fixture','wrong'), /Too many sign-in attempts/);
+  assert.equal(posts, 2);
+});
+
+test('unavailable service reaches a deadline without sending credentials', async t => {
+  let clock = 100_000, calls = 0;
+  t.mock.method(Date, 'now', () => clock);
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls++;
+    assert.ok(url.endsWith('/auth/ready'));
+    assert.equal(init.body, undefined);
+    clock += 91_000;
+    return Response.json({status:'unavailable'}, {status:503});
+  });
+  await assert.rejects(api.signIn('student-fixture','fixture'), /still unavailable/);
+  assert.equal(calls, 1);
 });

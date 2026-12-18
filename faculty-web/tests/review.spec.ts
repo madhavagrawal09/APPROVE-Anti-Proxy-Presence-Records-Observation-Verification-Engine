@@ -28,6 +28,7 @@ test('closed class review opens privately and reloads the winning decision on co
   let writes = 0;
   await page.route('**/api/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/auth/ready')) return route.fulfill({json: {status:'ready'}});
     if (path.endsWith('/auth/login'))
       return route.fulfill({ json: { access_token: 'fixture', refresh_token: 'fixture' } });
     if (path.endsWith('/workspace'))

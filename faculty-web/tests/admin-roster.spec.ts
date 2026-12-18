@@ -5,6 +5,7 @@ test('admin can issue and hide a code for a previously imported student', async 
   await page.route('**/api/v1/**', async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
+    if (path.endsWith('/auth/ready')) return route.fulfill({json: {status:'ready'}});
     if (path.endsWith('/auth/login')) return route.fulfill({json: {access_token:'fixture', refresh_token:'fixture'}});
     if (path.endsWith('/admin/sections')) return route.fulfill({json: []});
     if (path.endsWith('/admin/student-activations')) {
@@ -33,6 +34,7 @@ test('device approval requires explicit confirmation of the shown fingerprint', 
   let approved = false;
   await page.route('**/api/v1/**', async route => {
     const request = route.request(), path = new URL(request.url()).pathname;
+    if (path.endsWith('/auth/ready')) return route.fulfill({json: {status:'ready'}});
     if (path.endsWith('/auth/login')) return route.fulfill({json: {access_token:'fixture', refresh_token:'fixture'}});
     if (path.endsWith('/admin/sections')) return route.fulfill({json: []});
     if (path.endsWith('/admin/device-enrollments')) return route.fulfill({json: approved ? [] : [item]});
@@ -65,6 +67,7 @@ test('changing sections discards a preview and a lost confirmation is reconciled
   }));
   await page.route('**/api/v1/**', async route => {
     const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/auth/ready')) return route.fulfill({json: {status:'ready'}});
     if (url.pathname.endsWith('/auth/login')) return route.fulfill({json: {access_token: 'fixture', refresh_token: 'fixture'}});
     if (url.pathname.endsWith('/admin/sections')) return route.fulfill({json: sections});
     if (url.pathname.endsWith('/preview')) {

@@ -13,7 +13,7 @@ from pydantic import BaseModel,Field
 from pydantic import ConfigDict, StringConstraints
 from typing import Annotated, Literal
 from sqlalchemy import case, insert, literal, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from app.core import settings,hash_password,verify_password,new_refresh_token,hash_token,access_token,decode_access
 from app.db import *
@@ -94,6 +94,17 @@ class PasswordChange(BaseModel):
     current_password:str; new_password:str=Field(min_length=12,max_length=128)
 @app.get("/health")
 def health(): return {"status":"ok","service":"approve-api"}
+@app.get(cfg.api_v1_prefix + "/auth/ready")
+def sign_in_ready(db: Session = Depends(get_db)):
+    # No credentials, account reads, or writes. Check the same database pool as sign-in.
+    headers = {"Cache-Control": "no-store"}
+    try:
+        db.execute(select(literal(1)))
+    except SQLAlchemyError:
+        return JSONResponse({"status": "unavailable"}, status_code=503, headers=headers)
+    return JSONResponse({"status": "ready"}, headers=headers)
+
+
 @app.post(cfg.api_v1_prefix+"/auth/login")
 def login(data:Login,request:Request,db:Session=Depends(get_db)):
     peer = request.client.host if request.client else "unknown"

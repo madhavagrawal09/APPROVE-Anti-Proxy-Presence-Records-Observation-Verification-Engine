@@ -1,3 +1,5 @@
+import { waitForSignInService } from './signInReadiness';
+
 export type Assignment = {
   id: number;
   code: string;
@@ -53,7 +55,8 @@ async function request<T>(path: string, token?: string, body?: object): Promise<
   return response.json();
 }
 
-async function openWorkspace<T>(username: string, password: string, path: string) {
+async function openWorkspace<T>(username: string, password: string, path: string, onWaiting?: () => void) {
+  await waitForSignInService('/api/v1/auth/ready', onWaiting);
   let tokens = await request<Tokens>('auth/login', undefined, { username, password });
   if (tokens.must_change_password)
     throw new Error('Complete your required password change before opening the workspace.');
@@ -92,12 +95,12 @@ async function openWorkspace<T>(username: string, password: string, path: string
     throw error;
   }
 }
-export function signIn(username: string, password: string) {
-  return openWorkspace<Workspace>(username, password, 'faculty/workspace');
+export function signIn(username: string, password: string, onWaiting?: () => void) {
+  return openWorkspace<Workspace>(username, password, 'faculty/workspace', onWaiting);
 }
 export type RosterSection = { id: number; name: string; branch: string; academic_year: string; semester: number; semester_id: number };
-export function adminSignIn(username: string, password: string) {
-  return openWorkspace<RosterSection[]>(username, password, 'admin/sections');
+export function adminSignIn(username: string, password: string, onWaiting?: () => void) {
+  return openWorkspace<RosterSection[]>(username, password, 'admin/sections', onWaiting);
 }
 export type AdminAccount = Awaited<ReturnType<typeof adminSignIn>>;
 export type Account = Awaited<ReturnType<typeof signIn>>;

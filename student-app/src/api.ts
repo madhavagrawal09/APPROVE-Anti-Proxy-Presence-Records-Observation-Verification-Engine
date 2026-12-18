@@ -1,3 +1,4 @@
+import { waitForSignInService } from './signInReadiness.ts';
 import type { AttendanceRange } from './attendanceRange';
 
 export type AttendanceTotals = { present: number; absent: number; pending: number; percentage: number | null };
@@ -62,7 +63,8 @@ export function studentApi(base: string) {
     if (status !== 200 || data?.message !== 'Account activated; sign in')
       throw new Error('Activation could not be confirmed. Try signing in with the password you chose before requesting another code.');
   }
-  async function signIn(username: string, password: string): Promise<Auth> {
+  async function signIn(username: string, password: string, onWaiting?: () => void): Promise<Auth> {
+    await waitForSignInService(root + '/auth/ready', onWaiting);
     const login = await request('/auth/login', undefined, { username, password });
     if (login.status === 401) throw new Error('Check your username and password.');
     if (login.status === 429) throw new Error('Too many sign-in attempts. Wait a minute and try again.');
