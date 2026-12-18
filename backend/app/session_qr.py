@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from app.core import settings
 
-WINDOW_SECONDS = 30
+WINDOW_SECONDS = 15
 
 
 def display_payload(session_id: int, at: datetime) -> tuple[str, datetime]:

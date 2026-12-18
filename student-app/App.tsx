@@ -1,10 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Image, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StatusBar,
   StyleSheet, Text, TextInput, View } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { DeviceEnrollment, NativeEvidence } from './src/NativeEvidence';
 import { Auth, parseScan, SignInRequired, studentApi, validSession } from './src/api';
+import { freshRetry, qrRetryWaitMs, type QrRetry } from './src/qrRetry';
 import { AttendanceReport } from './src/AttendanceReport';
 
 const base = process.env.EXPO_PUBLIC_API_URL || (Platform.OS === 'android'
@@ -91,6 +92,8 @@ function SignIn({ onLogin, notice }: { onLogin: (auth: Auth) => void; notice: st
 
 type Screen =
   | { kind: 'ready' | 'camera' | 'waiting' | 'report' }
+  | { kind: 'camera-submit' }
+  | { kind: 'camera-retry'; retry: QrRetry }
   | { kind: 'legacy'; proof: string }
   | { kind: 'pending' | 'present'; session: string; at: string }
   | { kind: 'rescan'; session: string }
@@ -117,13 +120,15 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
     } catch { if (mounted.current) set({ kind: 'error', text: 'Camera access is unavailable on this device.' }); }
     finally { gate.current = false; }
   }
-  async function send(id: string, proof: string) {
-    set({ kind: 'waiting' });
+  async function send(id: string, proof: string, camera?: 'first' | 'retry') {
+    set({ kind: camera ? 'camera-submit' : 'waiting' });
     try {
       const result = await studentApi(base).checkIn(auth, id, proof);
       if (!mounted.current) return;
       if (result.kind === 'pending' || result.kind === 'present') set({ ...result, session: id });
-      else if (result.kind === 'rescan') set({ kind: 'rescan', session: id });
+      else if (result.kind === 'rescan') set(camera === 'first'
+        ? { kind: 'camera-retry', retry: { session: id, proof } }
+        : { kind: 'rescan', session: id });
       else set({ kind: 'error', text: result.message });
     } catch (err) {
       if (!mounted.current) return;
@@ -132,15 +137,34 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
     } finally { gate.current = false; }
   }
   function scanned(data: string) {
-    if (gate.current || screen.kind !== 'camera') return;
-    gate.current = true;
+    if (gate.current || (screen.kind !== 'camera' && screen.kind !== 'camera-retry')) return;
     const scan = parseScan(data);
-    if (scan?.session) { void send(scan.session, scan.proof); return; }
+    if (screen.kind === 'camera-retry') {
+      if (!freshRetry(screen.retry, scan)) return;
+      gate.current = true;
+      void send(screen.retry.session, scan.proof, 'retry');
+      return;
+    }
+    gate.current = true;
+    if (scan?.session) { void send(scan.session, scan.proof, 'first'); return; }
     set(scan ? { kind: 'legacy', proof: scan.proof } : { kind: 'error', text: 'Use the APPROVE classroom QR shown by your faculty member.' });
     setSession(''); // Keep duplicate camera events out until this camera unmounts.
   }
-  useEffect(() => { if (screen.kind !== 'waiting' && screen.kind !== 'camera') gate.current = false; }, [screen]);
-  const titles = { ready: 'Class check-in', camera: 'Scan classroom QR', waiting: 'Checking in…', report: 'My attendance report', legacy: 'Session number',
+  // The web camera starts its scanner loop once. Forward its callback to the
+  // current state without restarting the camera or accepting an older handler.
+  const scanHandler = useRef(scanned);
+  useLayoutEffect(() => { scanHandler.current = scanned; });
+  useEffect(() => {
+    if (screen.kind !== 'waiting' && screen.kind !== 'camera' && screen.kind !== 'camera-submit') gate.current = false;
+    if (screen.kind !== 'camera-retry') return;
+    const timer = setTimeout(() => {
+      if (!gate.current) set({ kind: 'rescan', session: screen.retry.session });
+    }, qrRetryWaitMs);
+    return () => clearTimeout(timer);
+  }, [screen]);
+  const cameraActive = screen.kind === 'camera' || screen.kind === 'camera-submit' || screen.kind === 'camera-retry';
+  const titles = { ready: 'Class check-in', camera: 'Scan classroom QR', 'camera-submit': 'Checking in…',
+    'camera-retry': 'Scan classroom QR', waiting: 'Checking in…', report: 'My attendance report', legacy: 'Session number',
     present: 'Present', pending: 'Pending review', rescan: 'Scan a fresh code', error: 'Request unavailable' };
   return <>
     <Text accessibilityRole="header" style={s.heading}>{titles[screen.kind]}</Text>
@@ -157,13 +181,20 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
     </View>}
     {screen.kind === 'report' && <AttendanceReport base={base} auth={auth} expire={expire}
       onBack={() => set({kind: 'ready'})}/>}
-    {screen.kind === 'camera' && <>
-      <Text style={s.intro}>Keep the classroom code inside the frame.</Text>
+    {cameraActive && <>
+      <Text accessibilityLiveRegion="polite" style={s.intro}>{screen.kind === 'camera-retry'
+        ? 'That code expired or was invalid. Keep pointing at the display for the next code.'
+        : 'Keep the classroom code inside the frame.'}</Text>
       <View style={s.camera}>{foreground && <CameraView style={StyleSheet.absoluteFill} facing="back"
-        barcodeScannerSettings={{ barcodeTypes: ['qr'] }} onBarcodeScanned={({ data }) => scanned(data)}
-        onMountError={() => set({ kind: 'error', text: 'The camera could not start. Check camera access and try again.' })}/>}
+        barcodeScannerSettings={{ barcodeTypes: ['qr'] }} onBarcodeScanned={({ data }) => scanHandler.current(data)}
+        onMountError={() => { if (screen.kind === 'camera')
+          set({ kind: 'error', text: 'The camera could not start. Check camera access and try again.' }); }}/>}
         <View pointerEvents="none" style={s.frame}/></View>
-      <Button secondary label="Cancel scan" onPress={() => set({ kind: 'ready' })}/>
+      {screen.kind === 'camera-submit' && <ActivityIndicator accessibilityLabel="Checking in…" color={ink}/>}
+      <Button secondary label="Cancel scan" disabled={screen.kind === 'camera-submit'} onPress={() => {
+        if (!gate.current) set(screen.kind === 'camera-retry'
+          ? { kind: 'rescan', session: screen.retry.session } : { kind: 'ready' });
+      }}/>
     </>}
     {screen.kind === 'waiting' && <ActivityIndicator accessibilityLabel={titles[screen.kind]} color={ink}/>}
     {screen.kind === 'legacy' && <View style={s.card}><Text style={s.copy}>This classroom code needs a session number. Ask your faculty member for it.</Text>
