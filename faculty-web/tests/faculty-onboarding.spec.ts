@@ -72,10 +72,10 @@ test('admin provisions faculty and faculty activates without device binding', as
   await page.getByRole('button', {name:'Activate faculty account'}).click();
   await page.getByLabel('Activation code').fill(code);
   await page.getByLabel('New password', {exact:true}).fill(password);
-  await page.getByLabel('Confirm new password').fill('different-password');
+  await page.getByLabel('Confirm new password', {exact:true}).fill('different-password');
   await page.getByRole('button', {name:'Set faculty password'}).click();
   await expect(page.getByRole('alert')).toHaveText('Passwords do not match.');
-  await page.getByLabel('Confirm new password').fill(password);
+  await page.getByLabel('Confirm new password', {exact:true}).fill(password);
   await page.getByRole('button', {name:'Set faculty password'}).click();
   await expect(page.getByRole('status')).toContainText('Account activated.');
   await page.getByLabel('Username', {exact:true}).fill(faculty.username);

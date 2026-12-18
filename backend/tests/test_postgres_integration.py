@@ -1838,3 +1838,176 @@ def test_full_semester_exports_are_scoped_and_spreadsheet_safe(client, teaching,
     assert sheet["H2"].value == "=2+2" and sheet["H2"].data_type == "s"
     assert sheet["M2"].value == pytest.approx(1/3) and sheet["M2"].number_format == "0.00%"
     assert sheet["M3"].value is None
+
+
+def test_admin_directory_lists_student_enrollments_and_faculty_assignments(client, teaching, database):
+    students, faculty = "admin/directory/students", "admin/directory/faculty"
+    anonymous = TestClient(app, base_url="http://testserver/api/v1/")
+    for endpoint in (students, faculty):
+        assert anonymous.get(endpoint).status_code == 401
+        for role in ("teacher", "student"):
+            assert client.get(endpoint, headers=teaching[role]).status_code == 403
+        assert client.post(endpoint, json={}).status_code == 405
+    assert client.get(students, params={"limit": 51}).status_code == 422
+
+    page = client.get(students, params={"limit": 1})
+    assert page.status_code == 200 and page.headers["Cache-Control"] == "no-store"
+    assert page.json()["has_more"]
+    assert page.json()["rows"][0]["enrollment_number"] == "TEST-01"
+    assert client.get(students, params={"offset": 1, "limit": 1}).json()["rows"][0]["enrollment_number"] == "TEST-02"
+    section = teaching["assignment"]["section_id"]
+    result = client.get(students, params={"q": "test-02", "year": "Test Year", "semester": 1,
+                                          "branch": "T", "section_id": section}).json()
+    assert len(result["rows"]) == 1
+    assert result["rows"][0]["full_name"] == "Test Two"
+    assert set(result["rows"][0]) == {"student_id", "full_name", "enrollment_number", "section_id",
+                                      "section", "branch", "semester", "academic_year"}
+    assert not client.get(students, params={"q": "%"}).json()["rows"]
+    with database() as db:
+        second = db.query(Student).filter_by(enrollment_number="TEST-02").one()
+        db.query(Enrollment).filter_by(student_id=second.id).one().is_active = False
+        db.commit()
+    assert len(client.get(students, params={"section_id": section}).json()["rows"]) == 1
+    assert client.get(students, params={"q": "test-02"}).json()["rows"][0]["section"] is None
+
+    post(client, "admin/faculty", {"username": "unassigned", "employee_code": "U1", "full_name": "Unassigned"})
+    result = client.get(faculty, params={"q": "t1"})
+    assert result.status_code == 200 and result.headers["Cache-Control"] == "no-store"
+    profile, = result.json()["rows"]
+    assert set(profile) == {"id", "full_name", "employee_code", "assignments"}
+    assignment, = profile["assignments"]
+    assert assignment["subject"] == "Test subject" and assignment["section"] == "Test Section"
+    assert client.get(faculty, params={"q": "unassigned"}).json()["rows"][0]["assignments"] == []
+
+
+def test_admin_directory_writes_are_audited_and_preserve_attendance(client, teaching, database):
+    from app.db import CredentialState, Faculty
+
+    section = teaching["assignment"]["section_id"]
+    target = client.get("admin/directory/students", params={"q": "test-01"}).json()["rows"][0]
+    faculty = client.get("admin/directory/faculty", params={"q": "teacher"}).json()["rows"][0]
+    faculty_id = faculty["id"]
+    student_id = target["student_id"]
+    name_path = f"admin/directory/students/{student_id}/name"
+    faculty_name_path = f"admin/directory/faculty/{faculty_id}/name"
+    assignment_path = f"admin/directory/faculty/{faculty_id}/assignments"
+    new_subject = post(client, "subjects", {"branch_id": teaching["branch_id"], "name": "Another subject", "code": "OTHER"})
+    name = {"expected_name": target["full_name"], "full_name": "Corrected Name", "reason": "Verified roster spelling"}
+    faculty_name = {"expected_name": faculty["full_name"], "full_name": "Corrected Teacher", "reason": "Verified staff records"}
+    assignment = {"section_id": section, "subject_id": new_subject["id"], "reason": "Approved timetable"}
+    for endpoint, payload in ((name_path, name), (faculty_name_path, faculty_name), (assignment_path, assignment)):
+        assert TestClient(app, base_url="http://testserver/api/v1/").post(endpoint, json=payload).status_code == 401
+        for key in ("student", "teacher"):
+            assert client.post(endpoint, json=payload, headers=teaching[key]).status_code == 403
+        assert client.post(endpoint, json={**payload, "reason": "   "}).status_code == 422
+
+    opened = client.post("faculty/sessions", json=teaching["start"], headers=teaching["teacher"])
+    assert opened.status_code == 200
+    session_id = opened.json()["id"]
+    assert client.post(f"faculty/sessions/{session_id}/close", headers=teaching["teacher"]).status_code == 200
+
+    def original_state(db):
+        student = db.get(Student, student_id)
+        credentials = db.get(CredentialState, student.user_id)
+        outcome = db.get(AttendanceOutcome, (session_id, student_id))
+        enrollment = db.query(Enrollment).filter_by(student_id=student_id, section_id=section).one()
+        user = db.get(User, student.user_id)
+        return (student.enrollment_number, user.username, user.password_hash, credentials.version,
+                credentials.pending, enrollment.is_active, outcome.status)
+    with database() as db:
+        before = original_state(db)
+
+    denied = client.post(name_path, json={**name, "enrollment_number": "not-allowed"})
+    assert denied.status_code == 422
+    assert client.post(name_path, json=name).json()["full_name"] == "Corrected Name"
+    assert client.post(name_path, json={**name, "full_name": "A stale edit"}).status_code == 409
+    assert client.post(faculty_name_path, json=faculty_name).json()["full_name"] == "Corrected Teacher"
+    added = client.post(assignment_path, json=assignment)
+    assert added.status_code == 200
+    assignment_id = added.json()["id"]
+    assert client.post(assignment_path, json=assignment).status_code == 409
+    assert client.get("admin/directory/students", params={"q": "test-01"}).json()["rows"][0]["full_name"] == "Corrected Name"
+    faculty_row = client.get("admin/directory/faculty", params={"q": "t1"}).json()["rows"][0]
+    assert faculty_row["full_name"] == "Corrected Teacher"
+    assert {row["id"] for row in faculty_row["assignments"]} == {teaching["start"]["assignment_id"], assignment_id}
+
+    with database() as db:
+        assert original_state(db) == before
+        assert db.get(Faculty, faculty_id).employee_code == "T1"
+        events = db.query(AuditLog).filter_by(action="directory.name.correct").all()
+        assert len(events) == 2 and all(e.actor_user_id and e.created_at for e in events)
+        student_event = next(e for e in events if e.entity_type == "student")
+        assert json.loads(student_event.details) == {"previous_name": name["expected_name"],
+                                                     "full_name": name["full_name"], "reason": name["reason"]}
+        assignment_event = db.query(AuditLog).filter_by(action="teaching_assignment.create", entity_id=str(assignment_id)).one()
+        assert json.loads(assignment_event.details)["reason"] == assignment["reason"]
+
+
+@pytest.mark.parametrize("preview", [[(f"{i:05d}", f"Demo Student {i}") for i in range(100)]], indirect=True)
+@pytest.mark.parametrize("file_format", ["xlsx", "csv"])
+def test_bulk_roster_downloads_codes_once(client, database, preview, file_format):
+    from app.core import hash_token
+    from app.db import CredentialState
+
+    batch, _ = preview
+    path = f"admin/roster-imports/{batch}/confirm"
+    admin_headers = dict(client.headers)
+    client.headers.pop("Authorization")
+    assert client.post(path, params={"activation_format": file_format}).status_code == 401
+    client.headers.update(admin_headers)
+    faculty = post(client, "admin/faculty", {"username": "bulk-test-faculty",
+                   "employee_code": "BULK-TEST", "full_name": "Test Faculty"})
+    faculty_headers = activated_login(client, faculty)
+    assert client.post(path, params={"activation_format": file_format}, headers=faculty_headers).status_code == 403
+
+    result = client.post(path, params={"activation_format": file_format})
+    assert result.status_code == 200
+    assert "no-store" in result.headers["Cache-Control"]
+    assert result.headers["Content-Disposition"].endswith(f"activation-codes.{file_format}\"")
+    if file_format == "xlsx":
+        sheet = load_workbook(io.BytesIO(result.content), read_only=True).active
+        rows = list(sheet.values)
+    else:
+        rows = list(csv.reader(io.StringIO(result.content.decode("utf-8-sig"))))
+    assert tuple(rows[0]) == ("Enrollment number", "Student name", "Activation code")
+    entries = rows[1:]
+    assert [(r[0], r[1]) for r in entries] == [(f"{i:05d}", f"Demo Student {i}") for i in range(100)]
+    assert len({r[2] for r in entries}) == 100
+
+    with database() as db:
+        states = db.query(User, CredentialState).join(CredentialState).filter(User.username.in_(
+            [r[0] for r in entries])).all()
+        assert len(states) == 100
+        state_by_user = {u.username: s for u, s in states}
+        for number, _, code in entries:
+            state = state_by_user[number]
+            assert state.pending and state.code_digest == hash_token(code)
+            assert state.expires_at > datetime.now(timezone.utc)
+        assert db.query(AuditLog).filter_by(action="activation.issue", details=None).count() == 101
+
+    code = entries[0][2]
+    assert client.post(path, params={"activation_format": file_format}).status_code == 404
+    assert code not in client.get(f"admin/roster-imports/{batch}").text
+    student = entries[0][0]
+    assert client.post("auth/login", json={"username": student, "password": PASSWORD}).status_code == 401
+    payload = {"code": code, "new_password": PASSWORD}
+    assert client.post("auth/activate", json=payload).status_code == 200
+    assert client.post("auth/activate", json=payload).status_code == 400
+    assert login(client, student, PASSWORD)
+
+
+def test_bulk_roster_export_failure_rolls_back_import(client, database, preview, monkeypatch):
+    from app import main
+
+    batch, _ = preview
+    def fail(*args):
+        raise RuntimeError("test exporter failed")
+    with monkeypatch.context() as patch:
+        patch.setattr(main, "activation_file", fail)
+        with pytest.raises(RuntimeError, match="test exporter failed"):
+            client.post(f"admin/roster-imports/{batch}/confirm?activation_format=xlsx")
+    with database() as db:
+        assert db.get(RosterImport, batch).status == "preview"
+        assert db.query(Student).count() == 0
+        assert db.query(AuditLog).filter_by(action="activation.issue").count() == 0
+    assert client.post(f"admin/roster-imports/{batch}/confirm?activation_format=xlsx").status_code == 200

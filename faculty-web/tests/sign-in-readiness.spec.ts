@@ -25,7 +25,7 @@ test('admin sign-in waits out a cold server and submits once', async ({page}) =>
   });
   await page.goto('/admin');
   await page.getByLabel('Username').fill('fixture');
-  await page.getByLabel('Password').fill('synthetic-password');
+  await page.getByLabel('Password', {exact:true}).fill('synthetic-password');
   await page.getByRole('button', {name:'Sign in',exact:true}).click();
   await expect(page.getByRole('status')).toContainText('Starting the attendance service');
   await expect(page.getByRole('button', {name:'Signing in…'})).toBeDisabled();

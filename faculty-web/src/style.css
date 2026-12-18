@@ -145,7 +145,7 @@ form > button { width: 100%; margin-top: 6px; }
 .roster-table { overflow: auto; max-height: 28rem; margin: 15px 0; }
 .roster-table table { width: 100%; border-collapse: collapse; }
 .roster-table td, .roster-table th { padding: 10px; text-align: left; border-bottom: 1px solid var(--line); }
-.roster-table th { position: sticky; top: 0; background: #edf3fc; }
+.roster-table thead th { position: sticky; top: 0; background: #edf3fc; }
 .history-filter { margin-top: 16px; }
 .history-filter label { margin: 0; }
 .closed-sessions { margin-top: 24px; }
@@ -185,3 +185,7 @@ form > button { width: 100%; margin-top: 6px; }
   .stats strong { font-size: 24px; }
   .grid.live .codecard { grid-row: 1; }
 }
+
+.directory-views { margin-bottom: 16px; }
+.directory-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 12px; }
+.directory-filters select { min-width: 0; width: 100%; }

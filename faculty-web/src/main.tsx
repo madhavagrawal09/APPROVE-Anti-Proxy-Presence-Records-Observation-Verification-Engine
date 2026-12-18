@@ -11,6 +11,7 @@ import { Review } from './Review';
 import { CheckInProgress } from './CheckInProgress';
 import { ReviewNotifications } from './ReviewNotifications';
 import { Display } from './Display';
+import { PasswordField } from './PasswordField';
 import { WorkspaceNav } from './WorkspaceNav';
 
 const adminPortal = window.location.pathname.replace(/\/$/, '') === '/admin';
@@ -78,12 +79,10 @@ function Login({ authenticate }: { authenticate: (username: string, password: st
           <input name="activation-code" minLength={1} maxLength={128} required autoComplete="off"
             autoCapitalize="none" spellCheck={false} disabled={busy}/>
         </label>
-        <label>New password
-          <input name="new-password" type="password" minLength={12} maxLength={128} required autoComplete="new-password" disabled={busy}/>
-        </label>
-        <label>Confirm new password
-          <input name="confirm-password" type="password" minLength={12} maxLength={128} required autoComplete="new-password" disabled={busy}/>
-        </label>
+        <PasswordField label="New password" name="new-password" minLength={12} maxLength={128}
+          required autoComplete="new-password" disabled={busy}/>
+        <PasswordField label="Confirm new password" name="confirm-password" minLength={12} maxLength={128}
+          required autoComplete="new-password" disabled={busy}/>
         <p>Use at least 12 characters. Your activation code is single-use.</p>
         {error && <p role="alert">{error}</p>}
         <button disabled={busy}>{busy ? 'Activating…' : 'Set faculty password'}</button>
@@ -94,10 +93,7 @@ function Login({ authenticate }: { authenticate: (username: string, password: st
           Username
           <input autoComplete="username" name="username" required readOnly={busy} autoCapitalize="none" />
         </label>
-        <label>
-          Password
-          <input autoComplete="current-password" name="password" type="password" required readOnly={busy} />
-        </label>
+        <PasswordField label="Password" autoComplete="current-password" name="password" required readOnly={busy}/>
         {error && <p role="alert">{error}</p>}
         {notice && <p role="status">{notice}</p>}
         {warming && <p role="status">Starting the attendance service. Your sign-in will continue automatically.</p>}

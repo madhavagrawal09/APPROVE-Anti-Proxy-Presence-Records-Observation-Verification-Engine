@@ -23,7 +23,7 @@ test('an in-app alert appears privately, survives closure, and opens the review'
   await page.clock.install();
   await page.goto('/');
   await page.getByLabel('Username').fill('synthetic-faculty');
-  await page.getByLabel('Password').fill('synthetic-password');
+  await page.getByLabel('Password', {exact:true}).fill('synthetic-password');
   await page.getByRole('button',{name:'Sign in'}).click();
   await page.getByRole('button',{name:/Tree traversal.*Resume/}).click();
   expect(await page.getByText(/needs review/).count()).toBe(0);

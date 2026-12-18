@@ -18,7 +18,7 @@ test('admin can issue and hide a code for a previously imported student', async 
   });
   await page.goto('/admin');
   await page.getByLabel('Username').fill('test-admin');
-  await page.getByLabel('Password').fill('synthetic-password');
+  await page.getByLabel('Password', {exact:true}).fill('synthetic-password');
   await page.getByRole('button', {name:'Sign in'}).click();
   await page.getByRole('button', {name:'Student activation',exact:true}).click();
   await page.getByLabel('Student enrollment number').fill('DEMO-1');
@@ -47,7 +47,7 @@ test('device approval requires explicit confirmation of the shown fingerprint', 
   });
   await page.goto('/admin');
   await page.getByLabel('Username').fill('test-admin');
-  await page.getByLabel('Password').fill('synthetic-password');
+  await page.getByLabel('Password', {exact:true}).fill('synthetic-password');
   await page.getByRole('button', {name:'Sign in'}).click();
   await page.getByRole('button', {name:'Device approvals',exact:true}).click();
   await page.getByRole('button', {name:'Refresh device requests'}).click();
@@ -89,7 +89,7 @@ test('changing sections discards a preview and a lost confirmation is reconciled
   });
   await page.goto('/admin');
   await page.getByLabel('Username').fill('test-admin');
-  await page.getByLabel('Password').fill('synthetic-password');
+  await page.getByLabel('Password', {exact:true}).fill('synthetic-password');
   await page.getByRole('button', {name: 'Sign in'}).click();
   await page.getByLabel('Destination section').selectOption('1');
   await page.getByLabel('Excel workbook').setInputFiles({name: 'demo.xlsx',
@@ -133,7 +133,7 @@ test('admin confirms scoped revocation with a reason and views correction histor
   });
   await page.goto('/admin');
   await page.getByLabel('Username').fill('synthetic-admin');
-  await page.getByLabel('Password').fill('synthetic-password');
+  await page.getByLabel('Password', {exact:true}).fill('synthetic-password');
   await page.getByRole('button',{name:'Sign in'}).click();
   await page.getByRole('button',{name:'Device approvals',exact:true}).click();
   await page.getByLabel('Enrollment number for device replacement').fill('DEMO-1');

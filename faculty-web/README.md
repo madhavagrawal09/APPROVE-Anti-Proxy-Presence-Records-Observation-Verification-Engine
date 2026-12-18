@@ -23,6 +23,14 @@ Open `/admin` on the same web origin or use **Administrator sign-in** from the f
 
 **Confirm import** creates the student accounts pending activation and enrolls them in the selected section. If confirmation is interrupted, **Check import status** retrieves the batch status. Expired or conflicting previews require a fresh preview. The disposable PostgreSQL browser rehearsal in `scripts/browser-demo/run.sh` exercises the portal with synthetic workbooks.
 
+To issue codes for all newly imported students in the same step, select Excel or CSV and choose
+**Import and download activation codes**. The file includes enrollment number, name, and one
+expiring code per student. It is returned only on successful confirmation. Treat it as temporary
+credentials: share codes individually through an approved private channel and delete the file
+when no longer needed. If the download is lost, check the import status before retrying. If the
+import succeeded, the original file cannot be retrieved; use **Activate a student** to replace
+individual codes as needed. No account is activated and no device is approved by the download.
+
 In **Activate a student**, enter the student's enrollment number and generate a one-time code. This also works for earlier imports. Confirm the student's identity and hand the code over privately. The student opens **Activate account** in the student app or website, chooses a password, then signs in with the enrollment number. Generating a replacement invalidates the previous code.
 
 In **Device binding requests**, refresh the queue after the student signs into the native app. Verify the student and compare the fingerprint shown on their phone with the request. Review and approve the match, or reject an unexpected request. Approval cannot replace an active registration.
@@ -42,3 +50,20 @@ Faculty do not enroll a device. The student device approval flow is unchanged.
 **Correction history** shows faculty attendance corrections in reverse order, including the actor ID, timestamp, status change, and reason. It is read-only.
 
 **Device approvals** includes a guided replacement: look up the student by enrollment number, verify their identity, and explicitly revoke the old binding with a reason. The replacement phone must separately submit its own key and go through the normal admin approval. Compare the public-key fingerprint shown on the phone before approving, and do not put credentials or activation codes in an audit reason.
+
+### Administrator directory
+
+Open **Directory** in the administrator workspace. **Students** searches names and
+enrollment numbers and filters active enrollments by year, semester, branch, and
+section. A student with no active enrollment appears as not assigned when filters
+are clear. **Faculty** searches names and employee codes and lists recorded
+teaching assignments by subject, section, and term. Both views are
+paginated, and restricted to signed-in administrators.
+
+For a name correction, select **Correct name** in a directory row and enter the
+corrected value and the reason. A stale edit asks you to reload instead of
+overwriting a newer correction. **Add assignment** on a faculty row validates
+the subject and section and requires a reason. Both actions are audited.
+Neither action changes sign-in credentials, device approvals, enrollment
+membership, or past attendance decisions. Removing assignments and transferring
+students aren't part of this release.

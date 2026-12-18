@@ -17,7 +17,8 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from app.core import settings,hash_password,verify_password,new_refresh_token,hash_token,access_token,decode_access
 from app.db import *
-from app import reports
+from app import admin_directory, reports
+from app.activation_export import activation_file
 from app.device import public_key, valid_signature
 from app.ble import advertisement
 from app.session_qr import display_payload
@@ -165,11 +166,13 @@ def invalidate_credentials(db, user_id):
     return state
 
 
-def pending_account(db, username, email):
+def pending_account(db, username, email, *, activation_code=None, expires_at=None):
     user = User(username=username, email=email, password_hash="!", must_change_password=True)
     db.add(user)
     db.flush()
-    db.add(CredentialState(user_id=user.id, pending=True))
+    db.add(CredentialState(user_id=user.id, pending=True,
+                           code_digest=hash_token(activation_code) if activation_code else None,
+                           expires_at=expires_at))
     return user
 
 
@@ -329,6 +332,73 @@ def section_subjects(section_id: int, response: Response, db: Session = Depends(
                       .order_by(Subject.code)).mappings().all()
 
 
+DirectoryReason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
+
+
+class DirectoryNameEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_name: str = Field(min_length=1, max_length=160)
+    full_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+    reason: DirectoryReason
+
+
+def correct_directory_name(db, actor, model, entity_type, record_id, data):
+    if data.full_name == data.expected_name:
+        raise HTTPException(422, "Enter a different name")
+    changed_id = db.scalar(update(model).where(
+        model.id == record_id, model.full_name == data.expected_name
+    ).values(full_name=data.full_name).returning(model.id))
+    if changed_id is None:
+        if db.get(model, record_id) is None:
+            raise HTTPException(404, "Directory record not found")
+        raise HTTPException(409, "The name changed. Reload the directory and review the current value.")
+    db.add(AuditLog(actor_user_id=actor.id, action="directory.name.correct", entity_type=entity_type,
+                    entity_id=str(record_id), details=json.dumps({
+                        "previous_name": data.expected_name, "full_name": data.full_name, "reason": data.reason,
+                    }, ensure_ascii=False)))
+    db.commit()
+    return {"id": changed_id, "full_name": data.full_name}
+
+
+@app.post(cfg.api_v1_prefix + "/admin/directory/students/{record_id}/name")
+def correct_student_name(record_id: int, data: DirectoryNameEdit, response: Response,
+                         actor: User = Depends(admin), db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    return correct_directory_name(db, actor, Student, "student", record_id, data)
+
+
+@app.post(cfg.api_v1_prefix + "/admin/directory/faculty/{record_id}/name")
+def correct_faculty_name(record_id: int, data: DirectoryNameEdit, response: Response,
+                         actor: User = Depends(admin), db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    return correct_directory_name(db, actor, Faculty, "faculty", record_id, data)
+
+
+@app.get(cfg.api_v1_prefix + "/admin/directory/students")
+def admin_student_directory(
+    response: Response, q: Annotated[str, Query(max_length=100)] = "",
+    year: Annotated[str | None, Query(max_length=20)] = None,
+    semester: Annotated[int | None, Query(ge=1)] = None,
+    branch: Annotated[str | None, Query(max_length=20)] = None,
+    section_id: Annotated[int | None, Query(ge=1)] = None,
+    offset: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int, Query(ge=1, le=50)] = 25,
+    actor: User = Depends(admin), db: Session = Depends(get_db),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return admin_directory.student_rows(db, search=q.strip(), year=year, semester=semester,
+                                        branch=branch, section_id=section_id, offset=offset, limit=limit)
+
+
+@app.get(cfg.api_v1_prefix + "/admin/directory/faculty")
+def admin_faculty_directory(
+    response: Response, q: Annotated[str, Query(max_length=100)] = "",
+    offset: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int, Query(ge=1, le=50)] = 25,
+    actor: User = Depends(admin), db: Session = Depends(get_db),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return admin_directory.faculty_rows(db, search=q.strip(), offset=offset, limit=limit)
+
+
 @app.get(cfg.api_v1_prefix + "/admin/sections")
 def roster_sections(response: Response, db: Session = Depends(get_db), actor: User = Depends(admin)):
     query = (select(Section.id, Section.name, Branch.code.label("branch"), Semester.number.label("semester"),
@@ -373,7 +443,8 @@ def roster_detail(import_id:int,db:Session=Depends(get_db),actor:User=Depends(ad
     rows=db.query(RosterRow).filter_by(import_id=import_id).order_by(RosterRow.row_number).all()
     return {"import_id":batch.id,"status":batch.status,"rows":[{"row":r.row_number,"enrollment_number":r.enrollment_number,"full_name":r.full_name,"email":r.email,"errors":r.errors} for r in rows]}
 @app.post(cfg.api_v1_prefix+"/admin/roster-imports/{import_id}/confirm")
-def confirm_roster(import_id:int,db:Session=Depends(get_db),actor:User=Depends(admin)):
+def confirm_roster(import_id: int, activation_format: Literal["xlsx", "csv"] | None = None,
+                   db: Session = Depends(get_db), actor: User = Depends(admin)):
     batch=db.query(RosterImport).filter_by(id=import_id).with_for_update().first()
     if not batch or batch.status!="preview" or not preview_available(batch,actor):
         raise HTTPException(404,"Pending preview import not found")
@@ -382,16 +453,36 @@ def confirm_roster(import_id:int,db:Session=Depends(get_db),actor:User=Depends(a
     if any(db.query(Student).filter_by(enrollment_number=r.enrollment_number).first() for r in rows): raise HTTPException(409,"Enrollment conflict after preview; create a new preview")
     role=db.query(Role).filter_by(name="student").first()
     if not role: raise HTTPException(500,"Run seed_roles.py first")
-    accounts=[]
+    accounts = []
+    activation_rows = []
+    deadline = now() + timedelta(hours=cfg.activation_ttl_hours) if activation_format else None
     try:
         for row in rows:
-            user = pending_account(db, row.enrollment_number, row.email)
-            db.add(UserRole(user_id=user.id,role_id=role.id))
-            student=Student(user_id=user.id,enrollment_number=row.enrollment_number,full_name=row.full_name); db.add(student); db.flush()
-            db.add(Enrollment(student_id=student.id,section_id=batch.section_id)); accounts.append({"user_id":user.id,"username":row.enrollment_number})
-        batch.status="confirmed"; db.add(AuditLog(actor_user_id=actor.id,action="roster.confirm",entity_type="roster_import",entity_id=str(import_id),details=f"created_students={len(accounts)}")); db.commit()
-    except Exception: db.rollback(); raise
-    return {"import_id":import_id,"created_students":len(accounts),"accounts":accounts}
+            # A leading letter keeps the actual code unchanged when opening the CSV.
+            code = "A" + secrets.token_urlsafe(32) if activation_format else None
+            user = pending_account(db, row.enrollment_number, row.email,
+                                   activation_code=code, expires_at=deadline)
+            db.add(UserRole(user_id=user.id, role_id=role.id))
+            student = Student(user_id=user.id, enrollment_number=row.enrollment_number, full_name=row.full_name)
+            db.add(student)
+            db.flush()
+            db.add(Enrollment(student_id=student.id, section_id=batch.section_id))
+            accounts.append({"user_id": user.id, "username": row.enrollment_number})
+            if code:
+                activation_rows.append((row.enrollment_number, row.full_name, code))
+                db.add(AuditLog(actor_user_id=actor.id, action="activation.issue",
+                                entity_type="user", entity_id=str(user.id)))
+        batch.status = "confirmed"
+        db.add(AuditLog(actor_user_id=actor.id, action="roster.confirm", entity_type="roster_import",
+                        entity_id=str(import_id), details=f"created_students={len(accounts)}"))
+        # Serialize before commit so a file-generation failure doesn't strand accounts.
+        result = (activation_file(import_id, activation_format, activation_rows) if activation_format else
+                  {"import_id": import_id, "created_students": len(accounts), "accounts": accounts})
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return result
 
 
 class AssignmentInput(BaseModel):
@@ -418,8 +509,31 @@ def faculty_profile(user: User = Depends(current_user), db: Session = Depends(ge
 @app.post(cfg.api_v1_prefix + "/admin/teaching-assignments")
 def assign_teaching(data: AssignmentInput, actor: User = Depends(admin), db: Session = Depends(get_db)):
     profile = db.query(Faculty).filter_by(user_id=data.faculty_user_id).first()
-    section = db.get(Section, data.section_id)
-    subject = db.get(Subject, data.subject_id)
+    return save_teaching_assignment(db, actor, profile, data.section_id, data.subject_id)
+
+
+class DirectoryAssignmentInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    section_id: int = Field(gt=0)
+    subject_id: int = Field(gt=0)
+    reason: DirectoryReason
+
+
+@app.post(cfg.api_v1_prefix + "/admin/directory/faculty/{record_id}/assignments")
+def assign_from_directory(record_id: int, data: DirectoryAssignmentInput, response: Response,
+                          actor: User = Depends(admin), db: Session = Depends(get_db)):
+    profile = db.scalar(select(Faculty).join(User, User.id == Faculty.user_id).where(
+        Faculty.id == record_id, User.is_active.is_(True),
+    ))
+    if profile is None or "faculty" not in roles(db, profile.user_id):
+        raise HTTPException(404, "Active faculty record not found")
+    response.headers["Cache-Control"] = "no-store"
+    return save_teaching_assignment(db, actor, profile, data.section_id, data.subject_id, reason=data.reason)
+
+
+def save_teaching_assignment(db, actor, profile, section_id, subject_id, *, reason=None):
+    section = db.get(Section, section_id)
+    subject = db.get(Subject, subject_id)
     if not profile or not section or not subject:
         raise HTTPException(404, "Faculty, section or subject not found")
     if section.branch_id != subject.branch_id:
@@ -432,7 +546,8 @@ def assign_teaching(data: AssignmentInput, actor: User = Depends(admin), db: Ses
         db.rollback()
         raise HTTPException(409, "Teaching assignment conflicts with existing data")
     db.add(AuditLog(actor_user_id=actor.id, action="teaching_assignment.create", entity_type="teaching_assignment",
-                    entity_id=str(assignment.id)))
+                    entity_id=str(assignment.id),
+                    details=json.dumps({"reason": reason}) if reason is not None else None))
     db.commit()
     return {"id": assignment.id}
 
