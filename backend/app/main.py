@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from app.core import settings,hash_password,verify_password,new_refresh_token,hash_token,access_token,decode_access
 from app.db import *
-from app import reports
+from app import admin_directory, reports
 from app.device import public_key, valid_signature
 from app.ble import advertisement
 from app.session_qr import display_payload
@@ -327,6 +327,31 @@ def section_subjects(section_id: int, response: Response, db: Session = Depends(
     response.headers["Cache-Control"] = "no-store"
     return db.execute(select(Subject.id, Subject.code, Subject.name).where(Subject.branch_id == section.branch_id)
                       .order_by(Subject.code)).mappings().all()
+
+
+@app.get(cfg.api_v1_prefix + "/admin/directory/students")
+def admin_student_directory(
+    response: Response, q: Annotated[str, Query(max_length=100)] = "",
+    year: Annotated[str | None, Query(max_length=20)] = None,
+    semester: Annotated[int | None, Query(ge=1)] = None,
+    branch: Annotated[str | None, Query(max_length=20)] = None,
+    section_id: Annotated[int | None, Query(ge=1)] = None,
+    offset: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int, Query(ge=1, le=50)] = 25,
+    actor: User = Depends(admin), db: Session = Depends(get_db),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return admin_directory.student_rows(db, search=q.strip(), year=year, semester=semester,
+                                        branch=branch, section_id=section_id, offset=offset, limit=limit)
+
+
+@app.get(cfg.api_v1_prefix + "/admin/directory/faculty")
+def admin_faculty_directory(
+    response: Response, q: Annotated[str, Query(max_length=100)] = "",
+    offset: Annotated[int, Query(ge=0)] = 0, limit: Annotated[int, Query(ge=1, le=50)] = 25,
+    actor: User = Depends(admin), db: Session = Depends(get_db),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return admin_directory.faculty_rows(db, search=q.strip(), offset=offset, limit=limit)
 
 
 @app.get(cfg.api_v1_prefix + "/admin/sections")

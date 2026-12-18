@@ -1838,3 +1838,43 @@ def test_full_semester_exports_are_scoped_and_spreadsheet_safe(client, teaching,
     assert sheet["H2"].value == "=2+2" and sheet["H2"].data_type == "s"
     assert sheet["M2"].value == pytest.approx(1/3) and sheet["M2"].number_format == "0.00%"
     assert sheet["M3"].value is None
+
+
+def test_admin_directory_lists_student_enrollments_and_faculty_assignments(client, teaching, database):
+    students, faculty = "admin/directory/students", "admin/directory/faculty"
+    anonymous = TestClient(app, base_url="http://testserver/api/v1/")
+    for endpoint in (students, faculty):
+        assert anonymous.get(endpoint).status_code == 401
+        for role in ("teacher", "student"):
+            assert client.get(endpoint, headers=teaching[role]).status_code == 403
+        assert client.post(endpoint, json={}).status_code == 405
+    assert client.get(students, params={"limit": 51}).status_code == 422
+
+    page = client.get(students, params={"limit": 1})
+    assert page.status_code == 200 and page.headers["Cache-Control"] == "no-store"
+    assert page.json()["has_more"]
+    assert page.json()["rows"][0]["enrollment_number"] == "TEST-01"
+    assert client.get(students, params={"offset": 1, "limit": 1}).json()["rows"][0]["enrollment_number"] == "TEST-02"
+    section = teaching["assignment"]["section_id"]
+    result = client.get(students, params={"q": "test-02", "year": "Test Year", "semester": 1,
+                                          "branch": "T", "section_id": section}).json()
+    assert len(result["rows"]) == 1
+    assert result["rows"][0]["full_name"] == "Test Two"
+    assert set(result["rows"][0]) == {"student_id", "full_name", "enrollment_number", "section_id",
+                                      "section", "branch", "semester", "academic_year"}
+    assert not client.get(students, params={"q": "%"}).json()["rows"]
+    with database() as db:
+        second = db.query(Student).filter_by(enrollment_number="TEST-02").one()
+        db.query(Enrollment).filter_by(student_id=second.id).one().is_active = False
+        db.commit()
+    assert len(client.get(students, params={"section_id": section}).json()["rows"]) == 1
+    assert client.get(students, params={"q": "test-02"}).json()["rows"][0]["section"] is None
+
+    post(client, "admin/faculty", {"username": "unassigned", "employee_code": "U1", "full_name": "Unassigned"})
+    result = client.get(faculty, params={"q": "t1"})
+    assert result.status_code == 200 and result.headers["Cache-Control"] == "no-store"
+    profile, = result.json()["rows"]
+    assert set(profile) == {"id", "full_name", "employee_code", "assignments"}
+    assignment, = profile["assignments"]
+    assert assignment["subject"] == "Test subject" and assignment["section"] == "Test Section"
+    assert client.get(faculty, params={"q": "unassigned"}).json()["rows"][0]["assignments"] == []

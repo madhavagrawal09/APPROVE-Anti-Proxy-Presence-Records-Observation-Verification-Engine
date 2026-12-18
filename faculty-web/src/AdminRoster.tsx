@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from 'react';
 import { ApiError, type AdminAccount, type RosterSection } from './api';
 import { FacultyOnboarding } from './FacultyOnboarding';
 import { SemesterExport } from './SemesterExport';
+import { AdminDirectory } from './AdminDirectory';
 import { AdminAudit } from './AdminAudit';
 import { DeviceReplacement } from './DeviceReplacement';
 import { WorkspaceNav } from './WorkspaceNav';
@@ -112,6 +113,7 @@ function DeviceApprovals({ account }: { account: AdminAccount }) {
 }
 
 const adminPages = [
+  {icon:'directory',label:'Directory',heading:'Student and faculty directory',summary:'Find students and see what each faculty member teaches.'},
   {icon:'roster',label:'Roster import',heading:'Roster imports',summary:'Preview Excel rows and fix errors before creating student accounts.'},
   {icon:'student',label:'Student activation',heading:'Student activation',summary:'Issue a one-time sign-in code to an enrolled student.'},
   {icon:'device',label:'Device approvals',heading:'Device approvals',summary:'Review student requests and compare the fingerprint on each phone.'},
@@ -188,6 +190,7 @@ export function AdminRoster({ account }: { account: AdminAccount }) {
         <h1>{selectedPage.heading}<span>.</span></h1>
         <p>{selectedPage.summary}</p>
       </div>
+    {page === 'directory' && <AdminDirectory account={account}/>}
     {page === 'roster' && (receipt ? <section className="card" role="status">
       <h2>Import confirmed</h2>
       <p>{section && sectionName(section)}</p>
