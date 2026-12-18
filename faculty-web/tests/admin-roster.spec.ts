@@ -39,7 +39,7 @@ test('device approval requires explicit confirmation of the shown fingerprint', 
     if (path.endsWith('/admin/sections')) return route.fulfill({json: []});
     if (path.endsWith('/admin/device-enrollments')) return route.fulfill({json: approved ? [] : [item]});
     if (path.endsWith('/admin/device-enrollments/5/decision')) {
-      expect(request.postDataJSON()).toEqual({decision:'approve', fingerprint});
+      expect(request.postDataJSON()).toEqual({decision:'approve', fingerprint, reason:'Compared on phone'});
       approved = true;
       return route.fulfill({json:{status:'BOUND'}});
     }
@@ -54,6 +54,8 @@ test('device approval requires explicit confirmation of the shown fingerprint', 
   await expect(page.getByText(fingerprint, {exact:true})).toBeVisible();
   await page.getByRole('button', {name:'Review for approval'}).click();
   expect(approved).toBe(false);
+  await expect(page.getByRole('button', {name:'Confirm device approval'})).toBeDisabled();
+  await page.getByLabel('Device decision reason').fill('Compared on phone');
   await page.getByRole('button', {name:'Confirm device approval'}).click();
   await expect(page.getByText('No pending device requests.')).toBeVisible();
   expect(approved).toBe(true);
@@ -104,4 +106,47 @@ test('changing sections discards a preview and a lost confirmation is reconciled
   await page.getByRole('button', {name:'Check import status'}).click();
   await expect(page.getByRole('heading', {name:'Import confirmed'})).toBeVisible();
   expect(confirmations).toBe(1);
+});
+
+test('admin confirms scoped revocation with a reason and views correction history', async ({page}) => {
+  let revocations=0;
+  await page.route('**/api/v1/**', async route => {
+    const request=route.request(),url=new URL(request.url()),path=url.pathname;
+    if (path.endsWith('/auth/ready')) return route.fulfill({json:{status:'ready'}});
+    if (path.endsWith('/auth/login')) return route.fulfill({json:{access_token:'fixture',refresh_token:'fixture'}});
+    if (path.endsWith('/admin/sections')) return route.fulfill({json:[]});
+    if (path.endsWith('/admin/student-device-binding')) {
+      expect(url.searchParams.get('enrollment_number')).toBe('DEMO-1');
+      return route.fulfill({json:{student_id:7,enrollment_number:'DEMO-1',full_name:'Demo student',
+        device_id:2,fingerprint:'a'.repeat(64)}});
+    }
+    if (path.endsWith('/admin/students/7/devices/revoke-for-replacement')) {
+      expect(request.postDataJSON()).toEqual({device_id:2, reason:'Student verified'});
+      revocations++;
+      return route.fulfill({json:{id:2, revoked:true}});
+    }
+    if (path.endsWith('/attendance-correction-audit')) return route.fulfill({json:{before_id:null,items:[{
+      id:5,actor_user_id:3,created_at:'2030-01-01T00:00:00Z',session_id:9,student_id:7,
+      previous:'ABSENT',status:'PRESENT',reason:'Verified from roster',
+    }]}});
+    throw new Error('Unexpected request '+path);
+  });
+  await page.goto('/admin');
+  await page.getByLabel('Username').fill('synthetic-admin');
+  await page.getByLabel('Password').fill('synthetic-password');
+  await page.getByRole('button',{name:'Sign in'}).click();
+  await page.getByRole('button',{name:'Device approvals',exact:true}).click();
+  await page.getByLabel('Enrollment number for device replacement').fill('DEMO-1');
+  await page.getByRole('button',{name:'Find current binding'}).click();
+  await page.getByRole('button',{name:'Review revocation'}).click();
+  await expect(page.getByRole('button',{name:'Confirm revocation'})).toBeDisabled();
+  expect(revocations).toBe(0);
+  await page.getByLabel('Reason for revocation').fill('Student verified');
+  await page.getByRole('button',{name:'Confirm revocation'}).click();
+  await expect(page.getByText(/Old binding revoked/)).toBeVisible();
+  expect(revocations).toBe(1);
+  await page.getByRole('button',{name:'Correction history',exact:true}).click();
+  await page.getByRole('button',{name:'Load latest corrections'}).click();
+  await expect(page.getByText('Absent → Present')).toBeVisible();
+  await expect(page.getByText('Reason: Verified from roster')).toBeVisible();
 });

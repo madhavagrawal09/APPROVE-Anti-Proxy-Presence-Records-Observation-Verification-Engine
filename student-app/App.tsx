@@ -4,8 +4,9 @@ import { ActivityIndicator, AppState, Image, KeyboardAvoidingView, Linking, Plat
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { DeviceEnrollment, NativeEvidence } from './src/NativeEvidence';
-import { Auth, parseScan, SignInRequired, studentApi, validSession } from './src/api';
+import { Auth, ConnectionUnconfirmed, parseScan, type SavedCheckIn, SignInRequired, studentApi, validSession } from './src/api';
 import { AttendanceReport } from './src/AttendanceReport';
+import { DemoPrivacyNotice } from './src/DemoPrivacyNotice';
 
 const base = process.env.EXPO_PUBLIC_API_URL || (Platform.OS === 'android'
   ? 'http://10.0.2.2:8765/api/v1' : 'http://127.0.0.1:8765/api/v1');
@@ -94,6 +95,7 @@ type Screen =
   | { kind: 'legacy'; proof: string }
   | { kind: 'pending' | 'present'; session: string; at: string }
   | { kind: 'rescan'; session: string }
+  | { kind: 'recover'; session: string; status?: SavedCheckIn; message?: string; checking?: boolean }
   | { kind: 'error'; text: string };
 
 function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => void }) {
@@ -128,7 +130,28 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
     } catch (err) {
       if (!mounted.current) return;
       if (err instanceof SignInRequired) expire(err.message);
+      else if (err instanceof ConnectionUnconfirmed) set({ kind: 'recover', session: id });
       else set({ kind: 'error', text: message(err) });
+    } finally { gate.current = false; }
+  }
+  async function recover(current: Extract<Screen, {kind: 'recover'}>) {
+    if (gate.current || current.checking) return;
+    gate.current = true;
+    set({ ...current, checking: true, message: undefined });
+    try {
+      const status = await studentApi(base).checkInStatus(auth, current.session);
+      if (!mounted.current) return;
+      if (status.status === 'PRESENT' && status.at) {
+        set({ kind: 'present', session: current.session, at: status.at });
+      } else if (status.status === 'PENDING_REVIEW' && status.qrVerified && status.at && !status.closed) {
+        set({ kind: 'pending', session: current.session, at: status.at });
+      } else {
+        set({ kind: 'recover', session: current.session, status });
+      }
+    } catch (err) {
+      if (!mounted.current) return;
+      if (err instanceof SignInRequired) expire(err.message);
+      else set({ ...current, checking: false, message: 'Could not check yet. Reconnect and try again, or ask your faculty member for help.' });
     } finally { gate.current = false; }
   }
   function scanned(data: string) {
@@ -139,15 +162,17 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
     set(scan ? { kind: 'legacy', proof: scan.proof } : { kind: 'error', text: 'Use the APPROVE classroom QR shown by your faculty member.' });
     setSession(''); // Keep duplicate camera events out until this camera unmounts.
   }
-  useEffect(() => { if (screen.kind !== 'waiting' && screen.kind !== 'camera') gate.current = false; }, [screen]);
+  useEffect(() => { if (screen.kind !== 'waiting' && screen.kind !== 'camera' && !(screen.kind === 'recover' && screen.checking)) gate.current = false; }, [screen]);
   const titles = { ready: 'Class check-in', camera: 'Scan classroom QR', waiting: 'Checking in…', report: 'My attendance report', legacy: 'Session number',
-    present: 'Present', pending: 'Pending review', rescan: 'Scan a fresh code', error: 'Request unavailable' };
+    present: 'Present', pending: 'Pending review', recover: 'Check-in not confirmed', rescan: 'Scan a fresh code', error: 'Request unavailable' };
   return <>
-    <Text accessibilityRole="header" style={s.heading}>{titles[screen.kind]}</Text>
+    <Text accessibilityRole="header" style={s.heading}>{screen.kind === 'recover' && screen.status?.status === 'PRESENT'
+      ? 'Present' : titles[screen.kind]}</Text>
     {screen.kind === 'ready' && <View style={s.scanCard}>
       <View style={s.scanSymbol}><Text accessible={false} style={s.scanGlyph}>⌗</Text></View>
       <Text style={s.scanTitle}>Classroom scanner</Text>
       <Text style={s.supporting}>Point your camera at the rotating QR your faculty member displays.</Text>
+      <Text style={s.supporting}>If your connection drops, reconnect and scan the current classroom code. Offline scans do not confirm attendance.</Text>
       <Button label="Open scanner" onPress={start}/>
     </View>}
     <DeviceEnrollment base={base} auth={auth} expire={expire} visible={screen.kind === 'ready'}/>
@@ -178,12 +203,34 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
           {screen.kind === 'present' ? '✓' : '…'}
         </Text>
       </View>
-      <Text style={s.copy}>{screen.kind === 'present' ? 'Your attendance was recorded as present.' : 'Your QR was accepted. Your check-in is awaiting faculty review.'}</Text>
+      <Text style={s.copy}>{screen.kind === 'present' ? 'Your attendance was recorded as present.' : (Platform.OS === 'web'
+        ? 'Your QR was accepted. Web check-in stays pending. Ask your faculty member to review this session after class.'
+        : 'Your QR was accepted. Finish the Bluetooth and registered-device checks below, or ask your faculty member to review this session after class.')}</Text>
       <View style={s.row}><Text style={s.label}>Session</Text><Text style={s.value}>#{screen.session}</Text></View>
       <View style={s.row}><Text style={s.label}>Attempt recorded</Text><Text style={s.value}>{new Date(screen.at).toLocaleString()}</Text></View>
       {screen.kind === 'pending' && <NativeEvidence base={base} auth={auth} session={screen.session} expire={expire}
         onPresent={() => set({ ...screen, kind: 'present' })}/>}
       <Button label="Done" onPress={() => set({ kind: 'ready' })}/></View>}
+    {screen.kind === 'recover' && <View style={s.card}>
+      <Text style={s.copy} accessibilityLiveRegion="polite">{!screen.status
+        ? 'The app didn’t receive confirmation. Your check-in may already be saved. No QR, Bluetooth, or device proof is queued.'
+        : screen.status.status === 'PRESENT'
+          ? 'The server already records you as Present for this class.'
+          : screen.status.status === 'ABSENT'
+            ? 'The server records you as Absent for this class. Contact your faculty member if you need a correction.'
+            : screen.status.status === 'PENDING_REVIEW'
+              ? screen.status.closed
+                ? 'Your attempt is saved and pending faculty review. Ask your faculty member to check it.'
+                : 'Your attempt is saved, but the QR has not been verified. Scan the current classroom code to continue.'
+              : screen.status.closed
+                ? 'The class has closed. Ask your faculty member for help.'
+                : 'No attempt is recorded yet. Reconnect and scan the current classroom code.'}</Text>
+      {screen.message && <Text accessibilityRole="alert" style={s.warning}>{screen.message}</Text>}
+      {!screen.status && <Button label={screen.checking ? 'Checking saved status…' : 'Check saved status'}
+        disabled={screen.checking} onPress={() => { void recover(screen); }}/>}
+      {!screen.status?.closed && <Button secondary label="Scan a fresh classroom QR" disabled={screen.checking} onPress={start}/>}
+      <Button secondary label="Back to check-in" disabled={screen.checking} onPress={() => set({kind:'ready'})}/>
+    </View>}
     {screen.kind === 'rescan' && <View style={s.card}><Text style={s.copy}>This QR is expired or invalid for session #{screen.session}. Your attempt was saved for faculty review.</Text>
       <Button label="Rescan classroom QR" onPress={start}/></View>}
     {screen.kind === 'error' && <View style={s.card}><Text accessibilityRole="alert" style={s.copy}>{screen.text}</Text>
@@ -206,6 +253,7 @@ export default function App() {
           {auth && <Pressable accessibilityRole="button" hitSlop={10} onPress={() => leave()}><Text style={s.link}>Sign out</Text></Pressable>}</View>
         <Text style={s.eyebrow}>Student workspace</Text>
         {auth ? <Attendance auth={auth} expire={leave}/> : <SignIn onLogin={setAuth} notice={notice}/>}
+        <DemoPrivacyNotice key={auth ? 'signed-in' : 'signed-out'}/>
       </View></ScrollView>
     </KeyboardAvoidingView></SafeAreaView></SafeAreaProvider>;
 }

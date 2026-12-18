@@ -308,6 +308,90 @@ def test_session_role_and_assignment_scope(client, database, teaching):
         assert db.query(AttendanceSession).one().closed_at is None
 
 
+def test_faculty_progress_is_private_and_distinguishes_attempts_from_present(client, teaching, monkeypatch):
+    other = post(client, "admin/faculty", {"username": "progress-other", "employee_code": "PR2",
+                                         "full_name": "Other faculty"})
+    outsider = activated_login(client, other)
+    teacher, student = teaching["teacher"], teaching["student"]
+    sid = client.post("faculty/sessions", headers=teacher, json=teaching["start"]).json()["id"]
+    path = f"faculty/sessions/{sid}/check-in-progress"
+    initial = client.get(path, headers=teacher)
+    assert initial.status_code == 200 and initial.headers["Cache-Control"] == "no-store"
+    assert initial.json() == {"eligible": 2, "attempted": 0, "present": 0}
+    assert client.get(path, headers=outsider).status_code == 404
+    assert client.get(path, headers=student).status_code == 403
+    with TestClient(app, base_url="http://testserver/api/v1/") as anonymous:
+        assert anonymous.get(path).status_code == 401
+    # A QR-only check-in counts as an attempt, not as a Present decision.
+    monkeypatch.setattr("app.main.now", lambda: datetime(2100, 1, 1, tzinfo=timezone.utc))
+    qr = client.get(f"faculty/sessions/{sid}/qr", headers=teacher).json()["qr_payload"]
+    assert client.post(f"student/sessions/{sid}/check-in", headers=student, json={"qr_payload": qr}).status_code == 200
+    assert client.get(path, headers=teacher).json() == {"eligible": 2, "attempted": 1, "present": 0}
+    client.post(f"faculty/sessions/{sid}/close", headers=teacher).raise_for_status()
+    roster = client.get(f"faculty/sessions/{sid}/review", headers=teacher).json()
+    no_show = next(row for row in roster if row["status"] == "ABSENT")
+    client.post(f"faculty/sessions/{sid}/review/{no_show['student_id']}", headers=teacher,
+                json={"expected_version": no_show["version"], "status": "PRESENT",
+                      "reason": "Verified from the signed class register"}).raise_for_status()
+    assert client.get(path, headers=teacher).json() == {"eligible": 2, "attempted": 1, "present": 1}
+
+
+def test_review_notifications_follow_attempt_and_resolution(client, teaching, monkeypatch):
+    teacher, student = teaching["teacher"], teaching["student"]
+    other = post(client, "admin/faculty", {"username": "notify-other", "employee_code": "N2",
+                                         "full_name": "Other faculty"})
+    outsider = activated_login(client, other)
+    sid = client.post("faculty/sessions", headers=teacher, json=teaching["start"]).json()["id"]
+    path = "faculty/review-notifications"
+    assert client.get(path, headers=teacher).json() == []
+    assert client.get(path, headers=student).status_code == 403
+    assert client.get(path, headers=client.headers).status_code == 403
+    monkeypatch.setattr("app.main.now", lambda: datetime(2030, 1, 1, tzinfo=timezone.utc))
+    qr = client.get(f"faculty/sessions/{sid}/qr", headers=teacher).json()["qr_payload"]
+    for _ in range(2):
+        result = client.post(f"student/sessions/{sid}/check-in", headers=student, json={"qr_payload": qr})
+        assert result.json()["status"] == "PENDING_REVIEW"
+    notice = client.get(path, headers=teacher)
+    assert notice.headers["Cache-Control"] == "no-store"
+    assert notice.json() == [{**teaching["start"], "id": sid, "closed_at": None, "pending": 1}]
+    assert client.get(path, headers=outsider).json() == []
+    closed = client.post(f"faculty/sessions/{sid}/close", headers=teacher).json()
+    assert client.get(path, headers=teacher).json() == [{
+        **teaching["start"], "id": sid, "closed_at": closed["closed_at"], "pending": 1,
+    }]
+    review = f"faculty/sessions/{sid}/review"
+    row = next(x for x in client.get(review, headers=teacher).json() if x["status"] == "PENDING_REVIEW")
+    client.post(f"{review}/{row['student_id']}", headers=teacher, json={
+        "expected_version": row["version"], "status": "PRESENT", "reason": "Verified from class record",
+    }).raise_for_status()
+    assert client.get(path, headers=teacher).json() == []
+
+
+def test_student_can_recover_own_saved_check_in_without_resubmitting(client, teaching, monkeypatch):
+    teacher, student = teaching["teacher"], teaching["student"]
+    other = activated_login(client, teaching["accounts"][1])
+    sid = client.post("faculty/sessions", headers=teacher, json=teaching["start"]).json()["id"]
+    path = f"student/sessions/{sid}/check-in-status"
+    empty = {"session_id": sid, "closed": False, "status": "NO_ATTEMPT",
+             "attempted_at": None, "qr_verified": False}
+    assert client.get(path, headers=student).json() == empty
+    assert client.get(path, headers=teacher).status_code == 403
+    assert client.get("student/sessions/0/check-in-status", headers=student).status_code == 404
+    fixed = datetime(2030, 1, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr("app.main.now", lambda: fixed)
+    qr = client.get(f"faculty/sessions/{sid}/qr", headers=teacher).json()["qr_payload"]
+    client.post(f"student/sessions/{sid}/check-in", headers=student, json={"qr_payload": qr}).raise_for_status()
+    saved = client.get(path, headers=student)
+    assert saved.headers["Cache-Control"] == "no-store"
+    assert datetime.fromisoformat(saved.json()["attempted_at"]) == fixed
+    assert saved.json() == {**empty, "status": "PENDING_REVIEW",
+                            "attempted_at": saved.json()["attempted_at"], "qr_verified": True}
+    assert client.get(path, headers=other).json() == empty
+    client.post(f"faculty/sessions/{sid}/close", headers=teacher).raise_for_status()
+    assert client.get(path, headers=student).json() == {**saved.json(), "closed": True}
+    assert client.get(path, headers=other).json() == {**empty, "closed": True, "status": "ABSENT"}
+
+
 def test_faculty_workspace_lists_only_own_classes(client, database, teaching):
     path = "faculty/workspace"
     other = post(client, "admin/faculty", {"username": "alternate", "employee_code": "T2", "full_name": "Other"})
@@ -700,6 +784,72 @@ def test_student_device_request_needs_admin_approval_and_does_not_replace_device
     assert client.get(queue, headers=admin_headers).json() == []
     assert client.post(request_path, headers=student_headers, json=key).json()["status"] == "BOUND"
     assert client.post(request_path, headers=student_headers, json=other).status_code == 409
+
+
+def test_guided_device_replacement_revokes_exact_binding_and_audits_reason(client, teaching, database):
+    student = teaching["student"]
+    enrollment = teaching["accounts"][0]["username"]
+    _, old_key = synthetic_device()
+    _, new_key = synthetic_device()
+    path = "admin/student-device-binding"
+    args = {"enrollment_number": enrollment}
+    found = client.get(path, params=args)
+    assert found.headers["Cache-Control"] == "no-store"
+    assert found.json()["device_id"] is None
+    assert client.get(path, params=args, headers=student).status_code == 403
+    sid = found.json()["student_id"]
+    old_id = client.post(f"admin/students/{sid}/devices", json=old_key).json()["id"]
+    found = client.get(path, params=args).json()
+    assert found["device_id"] == old_id and len(found["fingerprint"]) == 64
+    assert old_key["public_key_hex"] not in json.dumps(found)
+    enroll = "student/device-enrollment"
+    assert client.post(enroll, headers=student, json=new_key).status_code == 409
+    revoke = f"admin/students/{sid}/devices/revoke-for-replacement"
+    payload = {"device_id": old_id, "reason": "Student verified; old phone replaced"}
+    assert client.post(revoke, headers=student, json=payload).status_code == 403
+    assert client.post(revoke, json={**payload, "reason": "  "}).status_code == 422
+    assert client.post(revoke, json={**payload, "device_id": old_id + 1}).status_code == 409
+    assert client.get(path, params=args).json()["device_id"] == old_id
+    assert client.post(revoke, json=payload).json() == {"id": old_id, "revoked": True}
+    assert client.get(path, params=args).json()["device_id"] is None
+    fresh = client.post(enroll, headers=student, json=new_key)
+    assert fresh.json()["status"] == "PENDING"
+    assert client.get(path, params=args).json()["device_id"] is None
+    request = client.get("admin/device-enrollments").json()[0]
+    approved = client.post(f"admin/device-enrollments/{request['id']}/decision", json={
+        "fingerprint": fresh.json()["fingerprint"], "decision": "approve", "reason": "Compared in person"
+    })
+    assert approved.json()["status"] == "BOUND"
+    assert client.post(revoke, json=payload).status_code == 409
+    assert client.get(path, params=args).json()["device_id"] == approved.json()["id"]
+    with database() as db:
+        audit = db.query(AuditLog).filter_by(action="device.revoke").one()
+        assert audit.actor_user_id and json.loads(audit.details) == {"student_id": sid, "reason": payload["reason"]}
+        decision = db.query(AuditLog).filter_by(action="device.approve").one()
+        assert json.loads(decision.details)["reason"] == "Compared in person"
+
+
+def test_correction_audit_is_admin_only_and_lists_actor_and_reason(client, teaching):
+    teacher, student = teaching["teacher"], teaching["student"]
+    path = "admin/attendance-correction-audit"
+    assert client.get(path, headers=student).status_code == 403
+    assert client.get(path, headers=teacher).status_code == 403
+    assert client.get(path).json() == {"items": [], "before_id": None}
+    sid = client.post("faculty/sessions", headers=teacher, json=teaching["start"]).json()["id"]
+    session = f"faculty/sessions/{sid}"
+    client.post(session + "/close", headers=teacher).raise_for_status()
+    row = client.get(session + "/review", headers=teacher).json()[0]
+    reason = "Checked the signed class register"
+    client.post(f"{session}/review/{row['student_id']}", headers=teacher, json={
+        "status": "PRESENT", "reason": reason, "expected_version": row["version"],
+    }).raise_for_status()
+    response = client.get(path)
+    assert response.headers["Cache-Control"] == "no-store"
+    row = response.json()["items"][0]
+    assert row["actor_user_id"] == teaching["assignment"]["faculty_user_id"]
+    assert row["reason"] == reason and row["previous"] == "ABSENT" and row["status"] == "PRESENT"
+    assert row["created_at"] and row["session_id"] == sid
+    assert client.get(path, params={"before_id": row["id"]}).json() == {"items": [], "before_id": None}
 
 
 def test_activation_disabled_and_throttled(client, database, monkeypatch):

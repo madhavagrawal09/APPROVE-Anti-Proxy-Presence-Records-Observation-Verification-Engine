@@ -5,6 +5,7 @@ test('a failed rotation clears the display and a closed class cannot redisplay i
   const assignment = { id: 1, code: 'LAB', subject: 'Lab', section: 'A', semester: 2 };
   await page.route('**/api/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname.slice('/api/v1/'.length);
+    if (path.endsWith('faculty/review-notifications')) return route.fulfill({json: []});
     switch (path) {
       case 'auth/ready': return route.fulfill({json: {status:'ready'}});
       case 'auth/login':
@@ -22,6 +23,8 @@ test('a failed rotation clears the display and a closed class cannot redisplay i
           topic: 'Optics',
         });
         return route.fulfill({ json: { id: 3 } });
+      case 'faculty/sessions/3/check-in-progress':
+        return route.fulfill({json: {eligible: 58, attempted: 41, present: 37}});
       case 'faculty/sessions/3/qr': {
         issued++;
         if (issued === 2) return route.abort();
@@ -62,15 +65,17 @@ test('a failed rotation clears the display and a closed class cannot redisplay i
   await page.getByRole('button', { name: 'Close class' }).click();
   await expect(qr).toHaveCount(0);
   await page.getByRole('button', { name: 'Confirm close' }).click();
-  await expect(page.getByRole('status')).toContainText('Class closed');
+  await expect(page.getByRole('status').filter({hasText:'Class closed'})).toContainText('Class closed');
   await page.clock.fastForward(30001);
   expect(issued).toBe(3);
 });
 
 test('projector view shows only the class QR and hides private controls', async ({page}) => {
+  let progressReads = 0;
   await page.setViewportSize({width:390,height:844});
   await page.route('**/api/v1/**', async route => {
     const path = new URL(route.request().url()).pathname.replace('/api/v1/', '');
+    if (path.endsWith('faculty/review-notifications')) return route.fulfill({json: []});
     if (path === 'auth/ready') return route.fulfill({json: {status:'ready'}});
     if (path === 'auth/login') return route.fulfill({json:{access_token:'fixture',refresh_token:'fixture'}});
     if (path === 'faculty/workspace') return route.fulfill({json:{
@@ -79,6 +84,10 @@ test('projector view shows only the class QR and hides private controls', async 
       rooms:[{id:2,name:'Demo classroom'}], sessions:[{id:3,room_id:2,assignment_id:1,topic:'Tree traversal'}],
       recent_closed:[{id:4,room_id:2,assignment_id:1,topic:'Previous class',closed_at:'2030-01-01T00:01:00Z'}],
     }});
+    if (path === 'faculty/sessions/3/check-in-progress') {
+      progressReads++;
+      return route.fulfill({json: {eligible: 58, attempted: 41, present: 37}});
+    }
     if (path === 'faculty/sessions/3/qr') return route.fulfill({json:{
       scan_payload:'approve:check-in:v1:3:qr1.'+'a'.repeat(64),
       issued_at:'2030-01-01T00:00:00Z',expires_at:'2030-01-01T00:00:30Z',
@@ -92,7 +101,12 @@ test('projector view shows only the class QR and hides private controls', async 
   await expect(page.getByRole('navigation',{name:'Faculty workspace'})).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.getByRole('button',{name:/Tree traversal.*Resume/}).click();
+  const progress = page.getByLabel('Private class check-in progress');
+  await expect(progress).toContainText('41/58 attempted check-in · 37 marked Present');
+  expect(progressReads).toBe(1);
   await page.getByRole('button',{name:'Open projector view',exact:true}).click();
+  await expect(progress).toHaveCount(0);
+  await expect(page.getByText('37 marked Present',{exact:false})).toHaveCount(0);
   await expect(page.getByLabel('Projector view',{exact:true})).toBeVisible();
   await expect(page.getByText('private-instructor',{exact:true})).toHaveCount(0);
   await expect(page.getByRole('navigation',{name:'Faculty workspace'})).toHaveCount(0);

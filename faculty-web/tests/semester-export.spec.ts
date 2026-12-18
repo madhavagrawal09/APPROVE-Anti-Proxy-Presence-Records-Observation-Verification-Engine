@@ -26,6 +26,7 @@ for (const role of ['faculty', 'admin'] as const) {
         return route.fulfill({contentType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
           body:Buffer.from('workbook format fixture')});
       }
+      if (url.pathname.endsWith('/faculty/review-notifications')) return route.fulfill({json: []});
       throw new Error('Unexpected report path ' + url.pathname);
     });
     await page.goto(role === 'admin' ? '/admin' : '/');

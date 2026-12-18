@@ -36,3 +36,9 @@ For a newly provisioned account, generate the faculty activation code and hand i
 with the username. Issuing a new code replaces any earlier one. The faculty member chooses
 **Activate faculty account** on the faculty sign-in screen, sets a password, then signs in.
 Faculty do not enroll a device. The student device approval flow is unchanged.
+
+### Private admin tools
+
+**Correction history** shows faculty attendance corrections in reverse order, including the actor ID, timestamp, status change, and reason. It is read-only.
+
+**Device approvals** includes a guided replacement: look up the student by enrollment number, verify their identity, and explicitly revoke the old binding with a reason. The replacement phone must separately submit its own key and go through the normal admin approval. Compare the public-key fingerprint shown on the phone before approving, and do not put credentials or activation codes in an audit reason.

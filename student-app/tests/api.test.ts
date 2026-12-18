@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {generateKeyPairSync, sign as ecdsaSign, verify as ecdsaVerify} from 'node:crypto';
-import { parseScan, studentApi, validSession, SignInRequired } from '../src/api.ts';
+import { parseScan, studentApi, validSession, SignInRequired, ConnectionUnconfirmed } from '../src/api.ts';
 
 const proof = 'qr1.' + 'a'.repeat(64);
 const auth = { username: 'synthetic', access: 'synthetic-access' };
@@ -190,4 +190,31 @@ test('unavailable service reaches a deadline without sending credentials', async
   });
   await assert.rejects(api.signIn('student-fixture','fixture'), /still unavailable/);
   assert.equal(calls, 1);
+});
+
+test('a lost check-in response can be reconciled with a read-only request and no proof replay', async t => {
+  let writes = 0, reads = 0;
+  const receipt = {session_id: 12, status: 'PENDING_REVIEW', closed: false,
+    attempted_at: '2026-01-01T10:00:00Z', qr_verified: true};
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/check-in')) {
+      writes++;
+      assert.equal(init.method, 'POST');
+      throw new TypeError('Connection lost after request');
+    }
+    reads++;
+    assert.ok(url.endsWith('/sessions/12/check-in-status'));
+    assert.equal(init.method, 'GET');
+    assert.equal(init.body, undefined);
+    assert.equal(new Headers(init.headers).get('Authorization'), auth.access ? 'Bearer ' + auth.access : '');
+    return Response.json(receipt);
+  });
+  await assert.rejects(api.checkIn(auth, '12', proof), ConnectionUnconfirmed);
+  assert.deepEqual(await api.checkInStatus(auth, '12'), {
+    status:'PENDING_REVIEW', closed:false, at:receipt.attempted_at, qrVerified:true,
+  });
+  receipt.session_id = 13;
+  await assert.rejects(api.checkInStatus(auth, '12'), /could not be confirmed/);
+  assert.equal(writes, 1);
+  assert.equal(reads, 2);
 });

@@ -12,7 +12,7 @@ from fastapi.security import HTTPBearer,HTTPAuthorizationCredentials
 from pydantic import BaseModel,Field
 from pydantic import ConfigDict, StringConstraints
 from typing import Annotated, Literal
-from sqlalchemy import case, insert, literal, select, update
+from sqlalchemy import and_, case, func, insert, literal, or_, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from app.core import settings,hash_password,verify_password,new_refresh_token,hash_token,access_token,decode_access
@@ -466,6 +466,38 @@ def faculty_workspace(response: Response, profile: Faculty = Depends(faculty_pro
             (("assignments", assignments), ("rooms", rooms), ("sessions", open_sessions), ("recent_closed", recent))}
 
 
+@app.get(cfg.api_v1_prefix + "/faculty/review-notifications")
+def review_notifications(response: Response, profile: Faculty = Depends(faculty_profile),
+                         db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    session, participant = AttendanceSession, SessionParticipant
+    attempt, outcome = AttendanceAttempt, AttendanceOutcome
+
+    def matches(model):
+        return (model.session_id == participant.session_id) & (model.student_id == participant.student_id)
+
+    # While open, a recorded attempt without a decision is pending; the same
+    # participant is counted once whether a check succeeded, failed, or retried.
+    pending = or_(
+        outcome.status == "PENDING_REVIEW",
+        and_(session.closed_at.is_(None), attempt.student_id.is_not(None), outcome.status.is_(None)),
+    )
+    rows = db.execute(
+        select(session.id, session.topic, session.assignment_id, session.room_id, session.closed_at,
+               func.count(participant.student_id).label("pending"))
+        .select_from(session)
+        .join(TeachingAssignment, TeachingAssignment.id == session.assignment_id)
+        .join(participant, participant.session_id == session.id)
+        .outerjoin(attempt, matches(attempt))
+        .outerjoin(outcome, matches(outcome))
+        .where(TeachingAssignment.faculty_id == profile.id, pending)
+        .group_by(session.id, session.topic, session.assignment_id, session.room_id, session.closed_at)
+        .order_by(session.closed_at.is_not(None), session.id.desc())
+        .limit(20)
+    ).mappings()
+    return [dict(row) for row in rows]
+
+
 @app.post(cfg.api_v1_prefix + "/faculty/sessions")
 def start_session(data: SessionStart, profile: Faculty = Depends(faculty_profile), db: Session = Depends(get_db)):
     assignment = db.query(TeachingAssignment).filter_by(id=data.assignment_id, faculty_id=profile.id).first()
@@ -504,6 +536,26 @@ def inspect_session(session: AttendanceSession = Depends(owned_session), db: Ses
             "branch_id": section.branch_id, "semester_id": section.semester_id, "subject_id": assignment.subject_id,
             "room_id": session.room_id, "topic": session.topic, "started_at": session.started_at,
             "closed_at": session.closed_at, "student_ids": students}
+
+
+@app.get(cfg.api_v1_prefix + "/faculty/sessions/{session_id}/check-in-progress")
+def check_in_progress(response: Response, session: AttendanceSession = Depends(owned_session),
+                      db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    participants = SessionParticipant
+    attempts = AttendanceAttempt
+    outcomes = AttendanceOutcome
+    eligible, attempted, present = db.execute(
+        select(func.count(participants.student_id), func.count(attempts.student_id),
+               func.count(case((outcomes.status == "PRESENT", outcomes.student_id))))
+        .select_from(participants)
+        .outerjoin(attempts, (attempts.session_id == participants.session_id)
+                   & (attempts.student_id == participants.student_id))
+        .outerjoin(outcomes, (outcomes.session_id == participants.session_id)
+                   & (outcomes.student_id == participants.student_id))
+        .where(participants.session_id == session.id)
+    ).one()
+    return {"eligible": eligible, "attempted": attempted, "present": present}
 
 
 def lock_session(db: Session, session_id: int):
@@ -688,10 +740,55 @@ def device_enrollments(response: Response, actor: User = Depends(admin), db: Ses
             for req, enrollment, name in found]
 
 
+AuditReason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+@app.get(cfg.api_v1_prefix + "/admin/student-device-binding")
+def student_device_binding(response: Response, enrollment_number: Annotated[str, Query(min_length=1, max_length=40)],
+                           actor: User = Depends(admin), db: Session = Depends(get_db)):
+    consume(db, 60, [("device_binding_lookup", str(actor.id), 30)])
+    student = db.scalar(select(Student).where(Student.enrollment_number == enrollment_number))
+    if student is None:
+        raise HTTPException(404, "Student not found")
+    device = db.scalar(select(StudentDevice).where(StudentDevice.student_id == student.id,
+                                                  StudentDevice.revoked_at.is_(None)))
+    response.headers["Cache-Control"] = "no-store"
+    return {"student_id": student.id, "enrollment_number": student.enrollment_number, "full_name": student.full_name,
+            "device_id": device.id if device else None,
+            "fingerprint": hash_token(device.public_key) if device else None}
+
+
+class DeviceReplacementRevocation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    device_id: int = Field(gt=0)
+    reason: AuditReason
+
+
+@app.post(cfg.api_v1_prefix + "/admin/students/{student_id}/devices/revoke-for-replacement")
+def revoke_for_replacement(student_id: int, data: DeviceReplacementRevocation, response: Response,
+                           actor: User = Depends(admin), db: Session = Depends(get_db)):
+    consume(db, 60, [("device_revoke", str(actor.id), 30)])
+    if db.get(Student, student_id, with_for_update=True) is None:
+        raise HTTPException(404, "Student not found")
+    # Revoke exactly the binding the administrator reviewed; never revoke a newly bound replacement.
+    changed = db.execute(update(StudentDevice).where(
+        StudentDevice.id == data.device_id, StudentDevice.student_id == student_id,
+        StudentDevice.revoked_at.is_(None)).values(
+        revoked_at=now(), challenge_digest=None, expires_at=None, challenge_session_id=None))
+    if not changed.rowcount:
+        raise HTTPException(409, "Active binding changed. Look up the student again")
+    db.add(AuditLog(actor_user_id=actor.id, action="device.revoke", entity_type="student_device",
+                    entity_id=str(data.device_id), details=json.dumps({"student_id": student_id, "reason": data.reason})))
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return {"id": data.device_id, "revoked": True}
+
+
 class DeviceEnrollmentDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
     fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
     decision: Literal["approve", "reject"]
+    reason: AuditReason | None = None
 
 
 @app.post(cfg.api_v1_prefix + "/admin/device-enrollments/{request_id}/decision")
@@ -715,7 +812,8 @@ def decide_device_enrollment(request_id: int, data: DeviceEnrollmentDecision, ac
             raise HTTPException(409, "A device is already bound. Revoke it separately before approving a replacement")
         result = save_device(db, student_id, pending.public_key, actor.id)
     db.add(AuditLog(actor_user_id=actor.id, action="device.approve" if data.decision == "approve" else "device.reject",
-                    entity_type="student_device_request", entity_id=str(request_id)))
+                    entity_type="student_device_request", entity_id=str(request_id),
+                    details=json.dumps({"student_id": student_id, "reason": data.reason}) if data.reason else None))
     db.delete(pending)
     db.commit()
     return {**result, "status": "BOUND" if data.decision == "approve" else "REJECTED"}
@@ -742,6 +840,24 @@ def eligible_student(session_id, user, db):
     if student_id is None:
         raise HTTPException(404, "Session not found")
     return student_id
+
+
+@app.get(cfg.api_v1_prefix + "/student/sessions/{session_id}/check-in-status")
+def check_in_status(session_id: int, response: Response, user: User = Depends(current_user),
+                    db: Session = Depends(get_db)):
+    student_id = eligible_student(session_id, user, db)
+    response.headers["Cache-Control"] = "no-store"
+    attempt, outcome = AttendanceAttempt, AttendanceOutcome
+    closed_at, attempted_at, verified_at, status = db.execute(
+        select(AttendanceSession.closed_at, attempt.attempted_at, attempt.qr_verified_at, outcome.status)
+        .select_from(AttendanceSession)
+        .outerjoin(attempt, (attempt.session_id == AttendanceSession.id) & (attempt.student_id == student_id))
+        .outerjoin(outcome, (outcome.session_id == AttendanceSession.id) & (outcome.student_id == student_id))
+        .where(AttendanceSession.id == session_id)
+    ).one()
+    return {"session_id": session_id, "closed": closed_at is not None,
+            "status": status or ("PENDING_REVIEW" if attempted_at is not None else "NO_ATTEMPT"),
+            "attempted_at": review_time(attempted_at), "qr_verified": verified_at is not None}
 
 
 def active_device(db, student_id):
@@ -933,6 +1049,30 @@ class ReviewDecision(BaseModel):
     status: Literal["PRESENT", "ABSENT"]
     reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
     expected_version: int = Field(ge=0)
+
+
+@app.get(cfg.api_v1_prefix + "/admin/attendance-correction-audit")
+def attendance_correction_audit(response: Response, before_id: Annotated[int | None, Query(gt=0)] = None,
+                                actor: User = Depends(admin), db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    query = select(AuditLog).where(AuditLog.action == "attendance.review",
+                                  AuditLog.entity_type == "attendance_outcome")
+    if before_id is not None:
+        query = query.where(AuditLog.id < before_id)
+    rows = db.scalars(query.order_by(AuditLog.id.desc()).limit(51)).all()
+    items = []
+    for row in rows[:50]:
+        try:
+            details = json.loads(row.details or "{}")
+        except (ValueError, TypeError):
+            details = {}
+        if not isinstance(details, dict):
+            details = {}
+        items.append({"id": row.id, "actor_user_id": row.actor_user_id, "created_at": review_time(row.created_at),
+                      "session_id": details.get("session_id"), "student_id": details.get("student_id"),
+                      "previous": details.get("previous"), "status": details.get("status"),
+                      "reason": details.get("reason")})
+    return {"items": items, "before_id": rows[49].id if len(rows) > 50 else None}
 
 
 def review_time(value: datetime | None):

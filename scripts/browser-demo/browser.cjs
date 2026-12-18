@@ -55,6 +55,10 @@ async function run() {
     await student.addInitScript(installCamera);
     await signIn(student, 'http://127.0.0.1:8081', 'DEMO-01');
     await expect(student.getByText('Class check-in', {exact: true})).toBeVisible();
+    const privacy = student.getByRole('button', {name:'Demo privacy notice',exact:true});
+    await privacy.click();
+    await expect(student.getByText(/no automatic deletion schedule/)).toBeVisible();
+    await privacy.click();
     await signIn(faculty, 'http://127.0.0.1:5173', 'demo-faculty');
     await faculty.getByLabel('Class topic').fill('Browser optics demo');
     await faculty.getByRole('button', {name: 'Start class', exact: true}).click();
@@ -76,6 +80,9 @@ async function run() {
     await expect(receipt).toBeVisible();
     console.log('PASS: the student scanner read the faculty display and showed Pending review.');
     await faculty.bringToFront();
+    await expect(faculty.getByLabel('Private class check-in progress')).toContainText(
+      '1/3 attempted check-in · 0 marked Present', {timeout:20000});
+    await expect(faculty.getByText('1 check-in needs review.', {exact:true})).toBeVisible({timeout:20000});
     require('node:child_process').execFileSync(path.resolve('backend/.venv/bin/python'),
       [path.join(__dirname, 'fixtures.py'), 'verified-check-in'], {stdio: 'inherit'});
     await faculty.getByRole('button', {name: 'Close class', exact: true}).click();
@@ -97,6 +104,16 @@ async function run() {
     await expect(noShow).toContainText('Present');
     await expect(noShow).toContainText('Instructor observed the synthetic lab exercise.');
     console.log('PASS: faculty closed the class and corrected the synthetic no-show to Present.');
+    const admin = await browser.newPage();
+    await admin.route(/^https?:/, route => origins.includes(new URL(route.request().url()).origin)
+      ? route.continue() : route.abort());
+    await signIn(admin, 'http://127.0.0.1:5173/admin', process.env.BOOTSTRAP_ADMIN_EMAIL);
+    await admin.getByRole('button', {name:'Correction history',exact:true}).click();
+    await admin.getByRole("button", {name:"Load latest corrections",exact:true}).click();
+    await expect(admin.getByText('Reason: Instructor observed the synthetic lab exercise.', {exact:true})).toBeVisible();
+    await admin.close();
+    await faculty.bringToFront();
+    console.log('PASS: admin correction history showed the audited reason.');
     await faculty.getByRole('button', {name: /Class sessions/}).click();
     await faculty.getByRole('button', {name: 'Attendance history and reports'}).click();
     await expect(faculty.getByText('2 students above 75%')).toBeVisible();
