@@ -7,6 +7,7 @@ import { DeviceEnrollment, NativeEvidence } from './src/NativeEvidence';
 import { Auth, ConnectionUnconfirmed, parseScan, type SavedCheckIn, SignInRequired, studentApi, validSession } from './src/api';
 import { freshRetry, qrRetryWaitMs, type QrRetry } from './src/qrRetry';
 import { AttendanceReport } from './src/AttendanceReport';
+import { PasswordField } from './src/PasswordField';
 import { DemoPrivacyNotice } from './src/DemoPrivacyNotice';
 
 const base = process.env.EXPO_PUBLIC_API_URL || (Platform.OS === 'android'
@@ -45,11 +46,11 @@ function Activate({ done }: {done: (activated: boolean) => void}) {
       <TextInput accessibilityLabel="Activation code" style={s.input} value={code} onChangeText={setCode}
         editable={!busy} autoCapitalize="none" autoCorrect={false} autoComplete="off" maxLength={128}/>
       <Text style={s.label}>New password (at least 12 characters)</Text>
-      <TextInput accessibilityLabel="New password" style={s.input} value={password} onChangeText={setPassword}
-        editable={!busy} secureTextEntry autoComplete="new-password"/>
+      <PasswordField accessibilityLabel="New password" style={s.input} value={password} onChangeText={setPassword}
+        editable={!busy} autoComplete="new-password"/>
       <Text style={s.label}>Confirm password</Text>
-      <TextInput accessibilityLabel="Confirm password" style={s.input} value={confirm} onChangeText={setConfirm}
-        editable={!busy} secureTextEntry autoComplete="new-password" onSubmitEditing={submit}/>
+      <PasswordField accessibilityLabel="Confirm password" style={s.input} value={confirm} onChangeText={setConfirm}
+        editable={!busy} autoComplete="new-password" onSubmitEditing={submit}/>
       {!!error && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
       <Button label={busy ? 'Activating…' : 'Set password'} disabled={busy || !code.trim() || !password || !confirm} onPress={submit}/>
       <Button secondary label="Back to sign-in" disabled={busy} onPress={() => done(false)}/>
@@ -79,8 +80,8 @@ function SignIn({ onLogin, notice }: { onLogin: (auth: Auth) => void; notice: st
       <TextInput accessibilityLabel="Username" style={s.input} value={username} editable={!busy} autoCapitalize="none"
         autoCorrect={false} autoComplete="username" placeholder="Your username" placeholderTextColor="#62756D" onChangeText={setUsername}/>
       <Text style={s.label}>Password</Text>
-      <TextInput accessibilityLabel="Password" style={s.input} value={password} editable={!busy} secureTextEntry autoComplete="current-password"
-        autoCapitalize="none" placeholder="Your password" placeholderTextColor="#62756D" onChangeText={setPassword} onSubmitEditing={submit}/>
+      <PasswordField accessibilityLabel="Password" style={s.input} value={password} editable={!busy} autoComplete="current-password"
+        placeholder="Your password" placeholderTextColor="#62756D" onChangeText={setPassword} onSubmitEditing={submit}/>
       {!!error && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
       {warming && <Text accessibilityLiveRegion="polite" style={s.copy}>Starting the attendance service. Your sign-in will continue automatically.</Text>}
       <Button label={busy ? 'Signing in…' : 'Sign in'} disabled={busy || !username.trim() || !password} onPress={submit}/>
