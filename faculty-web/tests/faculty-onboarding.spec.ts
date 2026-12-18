@@ -7,6 +7,7 @@ test('admin provisions faculty and faculty activates without device binding', as
   let active = false;
   await page.route('**/api/v1/**', async route => {
     const request = route.request(), path = new URL(request.url()).pathname;
+    if (path.endsWith('/auth/ready')) return route.fulfill({json: {status:'ready'}});
     if (path.endsWith('/auth/login')) {
       const data = request.postDataJSON();
       if (data.username === faculty.username) { expect(active).toBeTruthy(); expect(data.password).toBe(password); }

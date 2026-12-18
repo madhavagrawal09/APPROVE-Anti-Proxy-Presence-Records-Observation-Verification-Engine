@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@fontsource/dm-sans/400.css';
 import '@fontsource/dm-sans/600.css';
@@ -13,11 +13,13 @@ import { WorkspaceNav } from './WorkspaceNav';
 const adminPortal = window.location.pathname.replace(/\/$/, '') === '/admin';
 document.title = adminPortal ? 'Admin workspace · APPROVE' : 'Faculty workspace · APPROVE';
 
-function Login({ authenticate }: { authenticate: (username: string, password: string) => Promise<void> }) {
+function Login({ authenticate }: { authenticate: (username: string, password: string, onWaiting: () => void) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [activating, setActivating] = useState(false);
   const [notice, setNotice] = useState('');
+  const [warming, setWarming] = useState(false);
+  const signInLock = useRef(false);
   async function activate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
@@ -39,15 +41,18 @@ function Login({ authenticate }: { authenticate: (username: string, password: st
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = event.currentTarget;
-    const data = new FormData(form);
+    if (signInLock.current) return;
+    signInLock.current = true;
+    const data = new FormData(event.currentTarget);
     setBusy(true);
     setError('');
     try {
-      await authenticate(String(data.get('username')).trim(), String(data.get('password')));
+      await authenticate(String(data.get('username')).trim(), String(data.get('password')), () => setWarming(true));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Sign-in unavailable.');
     } finally {
+      signInLock.current = false;
+      setWarming(false);
       setBusy(false);
     }
   }
@@ -84,14 +89,15 @@ function Login({ authenticate }: { authenticate: (username: string, password: st
         <h2>{adminPortal ? 'Administrator sign-in' : 'Faculty sign-in'}</h2>
         <label>
           Username
-          <input autoComplete="username" name="username" required autoCapitalize="none" />
+          <input autoComplete="username" name="username" required readOnly={busy} autoCapitalize="none" />
         </label>
         <label>
           Password
-          <input autoComplete="current-password" name="password" type="password" required />
+          <input autoComplete="current-password" name="password" type="password" required readOnly={busy} />
         </label>
         {error && <p role="alert">{error}</p>}
         {notice && <p role="status">{notice}</p>}
+        {warming && <p role="status">Starting the attendance service. Your sign-in will continue automatically.</p>}
         <button disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
         {!adminPortal && <button type="button" className="secondary" disabled={busy}
           onClick={() => {setActivating(true); setError(''); setNotice('');}}>Activate faculty account</button>}
@@ -398,9 +404,9 @@ function App() {
       </>}
       {account?.kind === 'admin' ? <AdminRoster account={account.session}/> :
         account?.kind === 'faculty' ? <Classroom account={account.session} projected={projected} setProjected={setProjected}/> :
-          <Login authenticate={async (username, password) => {
-            if (adminPortal) setAccount({kind: 'admin', session: await adminSignIn(username, password)});
-            else setAccount({kind: 'faculty', session: await signIn(username, password)});
+          <Login authenticate={async (username, password, onWaiting) => {
+            if (adminPortal) setAccount({kind: 'admin', session: await adminSignIn(username, password, onWaiting)});
+            else setAccount({kind: 'faculty', session: await signIn(username, password, onWaiting)});
           }}/>}
     </>
   );

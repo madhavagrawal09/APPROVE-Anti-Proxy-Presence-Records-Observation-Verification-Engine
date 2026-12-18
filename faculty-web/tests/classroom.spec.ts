@@ -6,6 +6,7 @@ test('a failed rotation clears the display and a closed class cannot redisplay i
   await page.route('**/api/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname.slice('/api/v1/'.length);
     switch (path) {
+      case 'auth/ready': return route.fulfill({json: {status:'ready'}});
       case 'auth/login':
         return route.fulfill({
           json: { access_token: 'fixture-access', refresh_token: 'fixture-refresh' },
@@ -70,6 +71,7 @@ test('projector view shows only the class QR and hides private controls', async 
   await page.setViewportSize({width:390,height:844});
   await page.route('**/api/v1/**', async route => {
     const path = new URL(route.request().url()).pathname.replace('/api/v1/', '');
+    if (path === 'auth/ready') return route.fulfill({json: {status:'ready'}});
     if (path === 'auth/login') return route.fulfill({json:{access_token:'fixture',refresh_token:'fixture'}});
     if (path === 'faculty/workspace') return route.fulfill({json:{
       assignments:[{id:1,code:'CD-303',subject:'Data Structures',section:'A',branch:'CD',section_id:2,
