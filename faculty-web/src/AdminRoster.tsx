@@ -8,7 +8,8 @@ import { WorkspaceNav } from './WorkspaceNav';
 
 type Row = { row: number; enrollment_number: string | null; full_name: string | null; email: string | null; errors: string[] };
 type Batch = { import_id: number; rows: Row[]; status: 'preview' | 'confirmed' };
-type Receipt = { count: number; id: number };
+type ActivationFormat = 'xlsx' | 'csv';
+type Receipt = { count: number; id: number; codes?: 'downloaded' | 'not-received' };
 
 function sectionName(s: RosterSection) {
   return `${s.branch} · Section ${s.name} · Semester ${s.semester} · ${s.academic_year}`;
@@ -130,10 +131,13 @@ export function AdminRoster({ account }: { account: AdminAccount }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [uncertain, setUncertain] = useState(false);
+  const [activationFormat, setActivationFormat] = useState<ActivationFormat>('xlsx');
+  const confirmLock = useRef(false);
+  const requestedCodes = useRef(false);
   const section = account.workspace.find(s => String(s.id) === sectionId);
   const invalid = batch?.rows.filter(row => row.errors.length > 0).length || 0;
   function reset() {
-    setBatch(null); setReceipt(null); setUncertain(false); setError('');
+    setBatch(null); setReceipt(null); setUncertain(false); setError(''); requestedCodes.current = false;
   }
   async function preview(event: FormEvent) {
     event.preventDefault();
@@ -155,7 +159,8 @@ export function AdminRoster({ account }: { account: AdminAccount }) {
     setBusy(true);
     try {
       const latest = await account.read<Batch>(`admin/roster-imports/${batch.import_id}`);
-      if (latest.status === 'confirmed') setReceipt({count: latest.rows.length, id: latest.import_id});
+      if (latest.status === 'confirmed') setReceipt({count: latest.rows.length, id: latest.import_id,
+        codes: requestedCodes.current ? 'not-received' : undefined});
       setBatch(latest); setUncertain(false); setError('');
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) {
@@ -163,19 +168,34 @@ export function AdminRoster({ account }: { account: AdminAccount }) {
       } else setError('Import status is unavailable. Check again before confirming.');
     } finally { setBusy(false); }
   }
-  async function confirm() {
-    if (!batch || batch.status !== 'preview' || !batch.rows.length || invalid || busy || uncertain || receipt) return;
+  async function confirm(format?: ActivationFormat) {
+    if (!batch || batch.status !== 'preview' || !batch.rows.length || invalid || busy || uncertain || receipt || confirmLock.current) return;
+    confirmLock.current = true;
+    requestedCodes.current = Boolean(format);
     setBusy(true); setError('');
     try {
-      const result = await account.read<{import_id: number; created_students: number}>(`admin/roster-imports/${batch.import_id}/confirm`, {});
-      setReceipt({count: result.created_students, id: result.import_id});
+      const path = `admin/roster-imports/${batch.import_id}/confirm`;
+      if (format) {
+        const blob = await account.read<Blob>(`${path}?activation_format=${format}`, {});
+        if (!(blob instanceof Blob) || !blob.size) throw new Error('The activation file was not received.');
+        const href = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = href;
+        link.download = `roster-${batch.import_id}-activation-codes.${format}`;
+        try { link.click(); }
+        finally { window.setTimeout(() => URL.revokeObjectURL(href), 1000); }
+        setReceipt({count: batch.rows.length, id: batch.import_id, codes: 'downloaded'});
+      } else {
+        const result = await account.read<{import_id: number; created_students: number}>(path, {});
+        setReceipt({count: result.created_students, id: result.import_id});
+      }
     } catch (e) {
       if (e instanceof ApiError && (e.status === 404 || e.status === 409)) {
         reset(); setError(e.message + '. Preview the workbook again.');
       } else {
         setUncertain(true); setError('Confirmation could not be verified. Check the import status before trying again.');
       }
-    } finally { setBusy(false); }
+    } finally { confirmLock.current = false; setBusy(false); }
   }
 
   return <div className="workspace-shell">
@@ -192,6 +212,10 @@ export function AdminRoster({ account }: { account: AdminAccount }) {
       <h2>Import confirmed</h2>
       <p>{section && sectionName(section)}</p>
       <p>Import #{receipt.id} · {receipt.count} student accounts created and enrolled. Activation is pending.</p>
+      {receipt.codes === 'downloaded' && <p>Activation-code download started. Treat the file like temporary credentials:
+        share each student’s code privately and remove the file once it is no longer needed.</p>}
+      {receipt.codes === 'not-received' && <p>The import succeeded, but this page did not receive the code file.
+        Use Student activation to replace individual codes if needed. Do not re-import the roster.</p>}
       <button onClick={() => { reset(); setFile(null); setSectionId(''); }}>Preview another workbook</button>
     </section> : <>
       <form className="card" onSubmit={preview}>
@@ -222,7 +246,20 @@ export function AdminRoster({ account }: { account: AdminAccount }) {
         {!batch.rows.length || invalid ? <p>Correct the workbook and preview it again before importing.</p> :
           <p>Confirm to create the student accounts and enroll them in this section.</p>}
         {uncertain ? <button disabled={busy} onClick={checkStatus}>Check import status</button> :
-          <button disabled={busy || !batch.rows.length || invalid > 0} onClick={confirm}>Confirm import</button>}
+          <>
+            {batch.rows.length > 0 && invalid === 0 && <>
+              <label>Activation-code file format
+                <select value={activationFormat} disabled={busy} onChange={e => setActivationFormat(e.target.value as ActivationFormat)}>
+                  <option value="xlsx">Excel (.xlsx)</option>
+                  <option value="csv">CSV (.csv)</option>
+                </select>
+              </label>
+              <p>The file contains expiring, one-time codes for this import only. Students still set their own passwords and request device approval.</p>
+              <button disabled={busy} onClick={() => void confirm(activationFormat)}>Import and download activation codes</button>
+            </>}
+            <button className="secondary" disabled={busy || !batch.rows.length || invalid > 0}
+              onClick={() => void confirm()}>Confirm import</button>
+          </>}
       </section>}
     </>)}
     {page === 'faculty' && <FacultyOnboarding account={account}/>}

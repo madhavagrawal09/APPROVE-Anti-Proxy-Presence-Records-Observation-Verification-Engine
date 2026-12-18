@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.core import settings,hash_password,verify_password,new_refresh_token,hash_token,access_token,decode_access
 from app.db import *
 from app import reports
+from app.activation_export import activation_file
 from app.device import public_key, valid_signature
 from app.ble import advertisement
 from app.session_qr import display_payload
@@ -165,11 +166,13 @@ def invalidate_credentials(db, user_id):
     return state
 
 
-def pending_account(db, username, email):
+def pending_account(db, username, email, *, activation_code=None, expires_at=None):
     user = User(username=username, email=email, password_hash="!", must_change_password=True)
     db.add(user)
     db.flush()
-    db.add(CredentialState(user_id=user.id, pending=True))
+    db.add(CredentialState(user_id=user.id, pending=True,
+                           code_digest=hash_token(activation_code) if activation_code else None,
+                           expires_at=expires_at))
     return user
 
 
@@ -373,7 +376,8 @@ def roster_detail(import_id:int,db:Session=Depends(get_db),actor:User=Depends(ad
     rows=db.query(RosterRow).filter_by(import_id=import_id).order_by(RosterRow.row_number).all()
     return {"import_id":batch.id,"status":batch.status,"rows":[{"row":r.row_number,"enrollment_number":r.enrollment_number,"full_name":r.full_name,"email":r.email,"errors":r.errors} for r in rows]}
 @app.post(cfg.api_v1_prefix+"/admin/roster-imports/{import_id}/confirm")
-def confirm_roster(import_id:int,db:Session=Depends(get_db),actor:User=Depends(admin)):
+def confirm_roster(import_id: int, activation_format: Literal["xlsx", "csv"] | None = None,
+                   db: Session = Depends(get_db), actor: User = Depends(admin)):
     batch=db.query(RosterImport).filter_by(id=import_id).with_for_update().first()
     if not batch or batch.status!="preview" or not preview_available(batch,actor):
         raise HTTPException(404,"Pending preview import not found")
@@ -382,16 +386,36 @@ def confirm_roster(import_id:int,db:Session=Depends(get_db),actor:User=Depends(a
     if any(db.query(Student).filter_by(enrollment_number=r.enrollment_number).first() for r in rows): raise HTTPException(409,"Enrollment conflict after preview; create a new preview")
     role=db.query(Role).filter_by(name="student").first()
     if not role: raise HTTPException(500,"Run seed_roles.py first")
-    accounts=[]
+    accounts = []
+    activation_rows = []
+    deadline = now() + timedelta(hours=cfg.activation_ttl_hours) if activation_format else None
     try:
         for row in rows:
-            user = pending_account(db, row.enrollment_number, row.email)
-            db.add(UserRole(user_id=user.id,role_id=role.id))
-            student=Student(user_id=user.id,enrollment_number=row.enrollment_number,full_name=row.full_name); db.add(student); db.flush()
-            db.add(Enrollment(student_id=student.id,section_id=batch.section_id)); accounts.append({"user_id":user.id,"username":row.enrollment_number})
-        batch.status="confirmed"; db.add(AuditLog(actor_user_id=actor.id,action="roster.confirm",entity_type="roster_import",entity_id=str(import_id),details=f"created_students={len(accounts)}")); db.commit()
-    except Exception: db.rollback(); raise
-    return {"import_id":import_id,"created_students":len(accounts),"accounts":accounts}
+            # A leading letter keeps the actual code unchanged when opening the CSV.
+            code = "A" + secrets.token_urlsafe(32) if activation_format else None
+            user = pending_account(db, row.enrollment_number, row.email,
+                                   activation_code=code, expires_at=deadline)
+            db.add(UserRole(user_id=user.id, role_id=role.id))
+            student = Student(user_id=user.id, enrollment_number=row.enrollment_number, full_name=row.full_name)
+            db.add(student)
+            db.flush()
+            db.add(Enrollment(student_id=student.id, section_id=batch.section_id))
+            accounts.append({"user_id": user.id, "username": row.enrollment_number})
+            if code:
+                activation_rows.append((row.enrollment_number, row.full_name, code))
+                db.add(AuditLog(actor_user_id=actor.id, action="activation.issue",
+                                entity_type="user", entity_id=str(user.id)))
+        batch.status = "confirmed"
+        db.add(AuditLog(actor_user_id=actor.id, action="roster.confirm", entity_type="roster_import",
+                        entity_id=str(import_id), details=f"created_students={len(accounts)}"))
+        # Serialize before commit so a file-generation failure doesn't strand accounts.
+        result = (activation_file(import_id, activation_format, activation_rows) if activation_format else
+                  {"import_id": import_id, "created_students": len(accounts), "accounts": accounts})
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return result
 
 
 class AssignmentInput(BaseModel):
