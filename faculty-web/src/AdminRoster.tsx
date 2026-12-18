@@ -2,6 +2,8 @@ import { useRef, useState, type FormEvent } from 'react';
 import { ApiError, type AdminAccount, type RosterSection } from './api';
 import { FacultyOnboarding } from './FacultyOnboarding';
 import { SemesterExport } from './SemesterExport';
+import { AdminAudit } from './AdminAudit';
+import { DeviceReplacement } from './DeviceReplacement';
 import { WorkspaceNav } from './WorkspaceNav';
 
 type Row = { row: number; enrollment_number: string | null; full_name: string | null; email: string | null; errors: string[] };
@@ -59,16 +61,17 @@ type DeviceRequest = { id: number; enrollment_number: string; full_name: string;
 
 function DeviceApprovals({ account }: { account: AdminAccount }) {
   const [rows, setRows] = useState<DeviceRequest[] | null>(null);
-  const [busy, setBusy] = useState(false), [selected, setSelected] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false), [selected, setSelected] = useState<{id:number; decision:'approve'|'reject'} | null>(null)
+  const [reason, setReason] = useState('');
   const [notice, setNotice] = useState(''), [error, setError] = useState('');
   const lock = useRef(false);
   async function act(row?: DeviceRequest, decision?: 'approve' | 'reject') {
-    if (lock.current) return;
+    if (lock.current || (row && decision && !reason.trim())) return;
     lock.current = true; setBusy(true); setError(''); setNotice('');
     try {
       if (row && decision) {
         const result = await account.read<{status: string}>(`admin/device-enrollments/${row.id}/decision`,
-          {fingerprint: row.fingerprint, decision});
+          {fingerprint: row.fingerprint, decision, reason: reason.trim()});
         if (result.status !== (decision === 'approve' ? 'BOUND' : 'REJECTED')) throw new Error();
         setRows(list => list?.filter(item => item.id !== row.id) ?? null);
         setNotice(`${row.enrollment_number}: device request ${decision === 'approve' ? 'approved' : 'rejected'}.`);
@@ -78,11 +81,11 @@ function DeviceApprovals({ account }: { account: AdminAccount }) {
       setError(e instanceof ApiError ? e.message + '. Refresh requests before taking another action.' :
         'Could not confirm the latest status. Refresh requests before taking another action.');
       setRows(null);
-    } finally { setSelected(null); lock.current = false; setBusy(false); }
+    } finally { setSelected(null); setReason(''); lock.current = false; setBusy(false); }
   }
   return <section className="card" aria-labelledby="device-approvals">
     <h2 id="device-approvals">Device binding requests</h2>
-    <p>Verify the student's identity and compare the fingerprint shown on their phone before approving.</p>
+    <p>Verify the student’s identity and compare the public-key fingerprint with the code shown on their phone. It identifies the public key, not a physical or biometric fingerprint.</p>
     <button disabled={busy} onClick={() => void act()}>Refresh device requests</button>
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert">{error}</p>}
@@ -90,12 +93,20 @@ function DeviceApprovals({ account }: { account: AdminAccount }) {
     {rows?.map(row => <div key={row.id}>
       <h3>{row.full_name} · {row.enrollment_number}</h3>
       <p style={{overflowWrap:'anywhere'}}>Fingerprint: <code>{row.fingerprint}</code></p>
-      {selected === row.id ? <>
-        <p>Approve only if the fingerprint matches the student's phone.</p>
-        <button disabled={busy} onClick={() => void act(row, 'approve')}>Confirm device approval</button>
-        <button disabled={busy} onClick={() => setSelected(null)}>Cancel</button>
-      </> : <button disabled={busy} onClick={() => setSelected(row.id)}>Review for approval</button>}
-      <button disabled={busy} onClick={() => void act(row, 'reject')}>Reject request</button>
+      {selected?.id === row.id ? <form onSubmit={event => {event.preventDefault(); void act(row, selected.decision);}}>
+        <p>{selected.decision === 'approve' ? 'Approve only if the public-key fingerprint matches the student’s phone.' :
+          'Rejecting removes the pending request. It does not revoke any active binding.'}</p>
+        <p>The reason is recorded in the audit log. Keep credentials out of it.</p>
+        <label>Device decision reason
+          <textarea required maxLength={500} value={reason} disabled={busy} onChange={e => setReason(e.target.value)}/>
+        </label>
+        <button disabled={busy || !reason.trim()}>{selected.decision === 'approve' ?
+          'Confirm device approval' : 'Confirm device rejection'}</button>
+        <button type="button" disabled={busy} onClick={() => {setSelected(null); setReason('');}}>Cancel</button>
+      </form> : <>
+        <button disabled={busy} onClick={() => {setReason(''); setSelected({id:row.id,decision:'approve'});}}>Review for approval</button>
+        <button disabled={busy} onClick={() => {setReason(''); setSelected({id:row.id,decision:'reject'});}}>Reject request</button>
+      </>}
     </div>)}
   </section>;
 }
@@ -106,6 +117,7 @@ const adminPages = [
   {icon:'device',label:'Device approvals',heading:'Device approvals',summary:'Review student requests and compare the fingerprint on each phone.'},
   {icon:'faculty',label:'Faculty accounts',heading:'Faculty accounts',summary:'Create an account, assign teaching, and issue a first sign-in code.'},
   {icon:'reports',label:'Semester reports',heading:'Semester reports',summary:'Download CSV or Excel for the whole semester or a single section.'},
+  {icon:'review',label:'Correction history',heading:'Correction history',summary:'Review recorded attendance corrections and their reasons.'},
 ] as const;
 
 export function AdminRoster({ account }: { account: AdminAccount }) {
@@ -217,7 +229,8 @@ export function AdminRoster({ account }: { account: AdminAccount }) {
     {page === 'reports' && <SemesterExport read={account.read} role="admin"
       scopes={account.workspace.map(s => ({...s, section_id:s.id, section:s.name}))}/>}
     {page === 'student' && <StudentActivation account={account}/>}
-    {page === 'device' && <DeviceApprovals account={account}/>}
+    {page === 'device' && <><DeviceApprovals account={account}/><DeviceReplacement account={account}/></>}
+    {page === 'review' && <AdminAudit account={account}/>}
     </main>
   </div>;
 }

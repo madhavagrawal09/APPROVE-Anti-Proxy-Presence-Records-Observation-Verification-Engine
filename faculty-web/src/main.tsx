@@ -3,10 +3,13 @@ import { createRoot } from 'react-dom/client';
 import '@fontsource/dm-sans/400.css';
 import '@fontsource/dm-sans/600.css';
 import './style.css';
+import './design-lab.css';
 import { History } from './History';
 import { activateAccount, adminSignIn, signIn, type AdminAccount, type Account, type ClassSession } from './api';
 import { AdminRoster } from './AdminRoster';
 import { Review } from './Review';
+import { CheckInProgress } from './CheckInProgress';
+import { ReviewNotifications } from './ReviewNotifications';
 import { Display } from './Display';
 import { WorkspaceNav } from './WorkspaceNav';
 
@@ -235,6 +238,7 @@ function Classroom({ account, projected, setProjected }: {
         <p>{active ? 'Manage the current session or switch to a clean view for the projector.' :
           'Open a class, resume check-in, or review a closed session.'}</p>
       </div>
+      <ReviewNotifications account={account} onReview={setReview}/>
       {!active && <div className="stats" aria-label="Your classes at a glance">
         <div><span>Teaching assignments</span><strong>{workspace.assignments.length}</strong></div>
         <div><span>Open classes</span><strong>{workspace.sessions.length}</strong></div>
@@ -252,6 +256,8 @@ function Classroom({ account, projected, setProjected }: {
             <p>{room?.name}</p>
             <hr />
             <p>Students can scan the classroom code in the APPROVE student app.</p>
+            <p>Room Bluetooth comes from a separate Android phone running APPROVE Room Anchor, registered to this classroom.</p>
+            {!confirm && <CheckInProgress key={active.id} account={account} id={active.id}/>}
             {confirm ? (
               <>
                 <p>Close this class and stop student check-ins?</p>

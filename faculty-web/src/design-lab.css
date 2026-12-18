@@ -1,0 +1,98 @@
+/* APPROVE Design Lab visual treatment. Role, evidence and routing stay in the app. */
+:root {
+  background: #f1f5fd;
+  --ink: #14213e;
+  --navy: #111d3c;
+  --muted: #4b5a77;
+  --brand: #264cb4;
+  --brand-hover: #193a97;
+  --line: #dce5f3;
+  --tint: #edf2fd;
+  --radius: 20px;
+}
+
+.topbar {
+  background: linear-gradient(108deg, #111d3c, #172751);
+  border-bottom: 1px solid #30436c;
+}
+.topbar .brand-logo {
+  box-shadow: 0 3px 0 #6a7fa35e, 0 5px 12px #060d4255;
+}
+.workspace-sidebar { background: #f9fbff; }
+.workspace-nav button[aria-current='page'] {
+  background: #e9efff;
+  color: #213f91;
+}
+.workspace-shell, .workspace-shell main, .card { min-width: 0; }
+.card, .stats > div { box-shadow: 0 4px 14px #283f6910; }
+
+.login .intro, .workspace-shell .page-heading {
+  color: #fff;
+  background: radial-gradient(ellipse at 98% -12%, #5643ac 0%, transparent 62%),
+    linear-gradient(135deg, #16254a, #263f86);
+  border: 1px solid #485d9a;
+  border-radius: 24px;
+  box-shadow: 0 12px 26px #223b702d;
+}
+.workspace-shell .page-heading {
+  padding: clamp(19px, 3.7vw, 38px);
+  margin-bottom: 20px;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+.workspace-shell .page-heading::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 16px 4% auto auto;
+  width: 110px;
+  height: 110px;
+  border-radius: 24px;
+  background: #dce7fe16 url('/approve-logo.png') center / 68px 68px no-repeat;
+  border: 1px solid #dce7fe55;
+  box-shadow: 0 8px 0 #a4b5ed3b, 0 16px 24px #060d424c;
+  transform: rotate(-10deg);
+}
+.workspace-shell .page-heading > :not(.eyebrow) { max-width: calc(100% - 115px); }
+.login .intro h1, .workspace-shell .page-heading h1 { color: #fff; text-shadow: 0 2px #304590, 0 5px 12px #1724476e; }
+.login .intro h1 span, .workspace-shell .page-heading h1 span { color: #c1d5ff; }
+.login .intro p, .workspace-shell .page-heading p { color: #e7ecff; }
+.login .intro .eyebrow, .workspace-shell .page-heading .eyebrow {
+  display: inline-block;
+  width: fit-content;
+  color: #fff;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #fff5;
+  background: #fff2;
+}
+.login-preview > div { border-color: #c9d6f75e; }
+.projector { background: #111d3c; }
+.projector .codecard { background: #fff; }
+.review-evidence summary, .workspace-shell summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: #203a81;
+  padding: 6px 0;
+}
+.review-evidence dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  padding: 8px 0;
+}
+.review-evidence dd { margin: 0; text-align: right; color: var(--muted); }
+@media (max-width: 660px) {
+  .workspace-shell .page-heading::after { display: none; }
+  .workspace-shell .page-heading > :not(.eyebrow) { max-width: 100%; }
+  .workspace-shell .page-heading h1 { font-size: clamp(24px, 8vw, 38px); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-shell .page-heading::after { animation: approve-logo-arrive .28s ease-out both; }
+}
+@keyframes approve-logo-arrive {
+  from { opacity: .7; transform: translateY(6px) rotate(-10deg); }
+  to { opacity: 1; transform: translateY(0) rotate(-10deg); }
+}

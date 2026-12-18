@@ -136,6 +136,20 @@ export function Review({
           <p>
             {row.enrollment_number} · {evidence(row)}
           </p>
+          {row.attempted_at && <details className="review-evidence">
+            <summary>Check-in details</summary>
+            <dl>
+              <div><dt>First attempt</dt><dd>{new Date(row.attempted_at).toLocaleString()}</dd></div>
+              {([
+                ['Classroom QR', row.qr_verified_at],
+                ['Room Bluetooth', row.ble_verified_at],
+                ['Registered device proof', row.device_verified_at],
+              ] as const).map(([label, value]) =>
+                <div key={label}><dt>{label}</dt><dd>{value ? new Date(value).toLocaleString() : 'Not verified'}</dd></div>
+              )}
+            </dl>
+            <p>“Not verified” means no accepted proof was recorded. The reason may be unknown.</p>
+          </details>}
           {row.reviewed_at && (
             <p className="decision">
               Faculty #{row.reviewer_user_id} · {new Date(row.reviewed_at).toLocaleString()}

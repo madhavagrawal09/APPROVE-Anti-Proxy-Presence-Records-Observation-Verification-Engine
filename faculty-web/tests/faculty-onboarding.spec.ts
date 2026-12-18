@@ -20,6 +20,10 @@ test('admin provisions faculty and faculty activates without device binding', as
       active = true;
       return route.fulfill({json:{message:'Account activated; sign in'}});
     }
+    if (path.endsWith('/faculty/review-notifications')) {
+      expect(request.headers().authorization).toBe('Bearer faculty');
+      return route.fulfill({json:[]});
+    }
     if (path.endsWith('/faculty/workspace')) {
       expect(request.headers().authorization).toBe('Bearer faculty');
       return route.fulfill({json:{assignments:[{id:7, code:'DS', subject:'Data Structures', section:'A', semester:3}],

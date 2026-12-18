@@ -28,6 +28,7 @@ test('closed class review opens privately and reloads the winning decision on co
   let writes = 0;
   await page.route('**/api/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('faculty/review-notifications')) return route.fulfill({json: []});
     if (path.endsWith('/auth/ready')) return route.fulfill({json: {status:'ready'}});
     if (path.endsWith('/auth/login'))
       return route.fulfill({ json: { access_token: 'fixture', refresh_token: 'fixture' } });
@@ -49,6 +50,9 @@ test('closed class review opens privately and reloads the winning decision on co
                 reviewed_at: session.closed_at,
               }
             : original,
+          {...original, student_id: 9, full_name: 'Pending Fixture', enrollment_number: 'TEST-09',
+            attempted_at: '2030-01-01T09:40:01Z', qr_verified_at: '2030-01-01T09:40:02Z',
+            status: 'PENDING_REVIEW'},
         ],
       });
     }
@@ -74,8 +78,14 @@ test('closed class review opens privately and reloads the winning decision on co
   await expect(recent).toBeVisible();
   expect(reads).toBe(0);
   await recent.click();
-  await expect(page.getByRole('article')).toContainText('No-show · no check-in attempt recorded');
-  await page.getByText('Change attendance').click();
+  const noShow = page.getByRole('article').filter({ hasText: 'Fixture Student' });
+  const pending = page.getByRole('article').filter({ hasText: 'Pending Fixture' });
+  await pending.getByText('Check-in details', {exact: true}).click();
+  await expect(pending.getByText('Not verified', {exact: true})).toHaveCount(2);
+  await expect(pending.getByText('First attempt', {exact: true})).toBeVisible();
+  await expect(pending.getByText('Classroom QR', {exact: true})).toBeVisible();
+  await expect(noShow).toContainText('No-show · no check-in attempt recorded');
+  await noShow.getByText('Change attendance').click();
   await page.getByLabel('Reason').fill('   ');
   await page.getByText('Save decision').click();
   await expect(page.getByRole('alert')).toContainText('Enter a reason');
@@ -83,7 +93,7 @@ test('closed class review opens privately and reloads the winning decision on co
   await page.getByLabel('Reason').fill('Lab notes');
   await page.getByText('Save decision').click();
   await expect(page.getByRole('status')).toContainText('decision changed');
-  await expect(page.getByRole('article')).toContainText('Faculty observed participation');
+  await expect(noShow).toContainText('Faculty observed participation');
   await expect(page.getByLabel('Reason')).toHaveCount(0);
   await page.getByRole('button', { name: '← Class sessions' }).click();
   await expect(page.getByText('Fixture Student')).toHaveCount(0);

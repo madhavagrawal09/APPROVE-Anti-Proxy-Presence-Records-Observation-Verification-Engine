@@ -73,7 +73,7 @@ def verified_check_in(api):
     anchor = post(f"admin/rooms/{room}/anchors", admin)
     anchor_auth = {"Authorization": "Bearer " + anchor["credential"]}
     path = f"student/sessions/{sid}"
-    # A 30-second display/advertisement window may roll over between requests.
+    # A 15-second QR or 30-second BLE window may roll over between requests.
     for _ in range(3):
         challenge = post(path + "/device-challenge", student)["challenge"]
         signature = key.sign(challenge.encode("ascii"), ec.ECDSA(hashes.SHA256()))

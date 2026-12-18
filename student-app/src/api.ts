@@ -26,6 +26,11 @@ export function parseScan(value: string): Scan | null {
 }
 
 export class SignInRequired extends Error {}
+export class ConnectionUnconfirmed extends Error {}
+export type SavedCheckIn = {
+  status: 'NO_ATTEMPT' | 'PENDING_REVIEW' | 'PRESENT' | 'ABSENT';
+  closed: boolean; at: string | null; qrVerified: boolean;
+};
 export function studentApi(base: string) {
   const origin = new URL(base);
   if (origin.protocol !== 'https:' && !(origin.protocol === 'http:' &&
@@ -46,7 +51,7 @@ export function studentApi(base: string) {
       });
       return { status: response.status, data: await response.json() };
     } catch {
-      throw new Error('Could not reach the attendance service. Check your connection and try again.');
+      throw new ConnectionUnconfirmed('Could not reach the attendance service. Check your connection and try again.');
     } finally { clearTimeout(timer); }
   }
   async function signOut(auth: Auth) {
@@ -94,6 +99,21 @@ export function studentApi(base: string) {
       if (data.attendance_status === undefined) return { kind: 'pending', at: data.attempted_at };
     }
     throw new Error('Check-in could not be confirmed. Scan the current classroom code to try again.');
+  }
+  async function checkInStatus(auth: Auth, session: string): Promise<SavedCheckIn> {
+    if (!validSession(session)) throw new Error('Invalid session.');
+    const {status, data} = await request('/student/sessions/' + session + '/check-in-status', auth.access);
+    if (status === 401) throw new SignInRequired('Your sign-in expired. Sign in again.');
+    if (status !== 200 || String(data?.session_id) !== session || typeof data.closed !== 'boolean'
+        || typeof data.qr_verified !== 'boolean'
+        || !['NO_ATTEMPT', 'PENDING_REVIEW', 'PRESENT', 'ABSENT'].includes(data.status)
+        || (data.attempted_at !== null && (typeof data.attempted_at !== 'string'
+            || !Number.isFinite(Date.parse(data.attempted_at))))
+        || (data.status === 'PENDING_REVIEW' && data.attempted_at === null)
+        || (data.qr_verified && data.attempted_at === null)) {
+      throw new Error('Saved status could not be confirmed.');
+    }
+    return {status: data.status, closed: data.closed, at: data.attempted_at, qrVerified: data.qr_verified};
   }
   function evidenceError(status: number) {
     if (status === 401) throw new SignInRequired('Your sign-in expired. Sign in again.');
@@ -147,5 +167,5 @@ export function studentApi(base: string) {
     if (status !== 200) throw new Error('Could not load your attendance report.');
     return data;
   }
-  return { activate, signIn, signOut, checkIn, addRoom, addDevice, attendanceReport, requestDeviceEnrollment };
+  return { activate, signIn, signOut, checkIn, checkInStatus, addRoom, addDevice, attendanceReport, requestDeviceEnrollment };
 }
