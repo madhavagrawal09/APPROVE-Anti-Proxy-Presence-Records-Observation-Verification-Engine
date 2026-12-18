@@ -1,4 +1,4 @@
-import { useCallback, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@fontsource/dm-sans/400.css';
 import '@fontsource/dm-sans/600.css';
@@ -8,9 +8,10 @@ import { activateAccount, adminSignIn, signIn, type AdminAccount, type Account, 
 import { AdminRoster } from './AdminRoster';
 import { Review } from './Review';
 import { Display } from './Display';
+import { WorkspaceNav } from './WorkspaceNav';
 
 const adminPortal = window.location.pathname.replace(/\/$/, '') === '/admin';
-if (adminPortal) document.title = 'Roster imports · APPROVE';
+document.title = adminPortal ? 'Admin workspace · APPROVE' : 'Faculty workspace · APPROVE';
 
 function Login({ authenticate }: { authenticate: (username: string, password: string) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
@@ -51,20 +52,16 @@ function Login({ authenticate }: { authenticate: (username: string, password: st
     }
   }
   return (
-    <main className="login">
+    <main className="login" id="main-content" tabIndex={-1}>
       <section className="intro">
-        <p className="eyebrow">{adminPortal ? 'Administrator workspace' : 'Faculty workspace'}</p>
-        <h1>
-          {adminPortal ? 'Section' : 'Classroom'}
-          <br />
-          {adminPortal ? 'rosters' : 'check-in'}<span>.</span>
-        </h1>
-        <p>{adminPortal ? 'Preview an Excel roster and confirm student enrollment for a section.' :
-          'Start your class and share its attendance code with students.'}</p>
-        <div className="motif" aria-hidden="true">
-          {Array.from({ length: 9 }, (_, i) => (
-            <i key={i} />
-          ))}
+        <p className="eyebrow">{adminPortal ? 'Administration' : 'Teaching workspace'}</p>
+        <h1>{adminPortal ? 'Set up your campus.' : 'Start class with confidence.'}</h1>
+        <p>{adminPortal ? 'Manage your roster, activate accounts, and download attendance reports.' :
+          'Open a class, share a rotating QR, and review attendance when the session ends.'}</p>
+        <div className="login-preview" aria-hidden="true">
+          {(adminPortal ? ['Import a roster', 'Set up accounts', 'Export attendance'] :
+            ['Start a class', 'Share the class QR', 'Review attendance']).map((step, index) =>
+            <span key={step}><b>0{index + 1}</b>{step}</span>)}
         </div>
       </section>
       {activating ? <form onSubmit={activate} className="card">
@@ -110,7 +107,9 @@ function closureTime(value: string) {
   return new Date(utc).toLocaleString();
 }
 
-function Classroom({ account }: { account: Account }) {
+function Classroom({ account, projected, setProjected }: {
+  account: Account; projected: boolean; setProjected: (value: boolean) => void;
+}) {
   const [workspace, setWorkspace] = useState(account.workspace);
   const [active, setActive] = useState<ClassSession | null>(null);
   const [closed, setClosed] = useState<ClassSession | null>(null);
@@ -136,9 +135,10 @@ function Classroom({ account }: { account: Account }) {
       setClosed(active);
       setActive(null);
       setConfirm(false);
+      setProjected(false);
       setError('');
     },
-    [active],
+    [active, setProjected],
   );
   async function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -191,21 +191,54 @@ function Classroom({ account }: { account: Account }) {
       setBusy(false);
     }
   }
-  if (review) return <Review account={account} session={review} onBack={() => setReview(null)} />;
-  if (history) return <History account={account} onBack={() => setHistory(false)} onReview={setReview} />;
+  useEffect(() => {
+    if (!projected) return;
+    const exit = (event: KeyboardEvent) => { if (event.key === 'Escape') setProjected(false); };
+    document.addEventListener('keydown', exit);
+    return () => document.removeEventListener('keydown', exit);
+  }, [projected, setProjected]);
   const assignment = workspace.assignments.find((a) => a.id === active?.assignment_id);
   const room = workspace.rooms.find((r) => r.id === active?.room_id);
-  return (
-    <main>
-      <p className="eyebrow">Faculty workspace</p>
-      <h1>
-        {active ? 'Live classroom' : 'Class sessions'}
-        <span>.</span>
-      </h1>
+  if (active && projected) return <main className="projector" id="main-content" tabIndex={-1}>
+    <div className="projector-head">
+      <span className="projector-brand">APPROVE</span>
+      <button className="secondary" autoFocus onClick={() => setProjected(false)}>Exit projector</button>
+    </div>
+    <div className="projector-content" aria-label="Projector view">
+      <section>
+        <p className="eyebrow">Live check-in</p>
+        <h1>{active.topic}</h1>
+        <p>{assignment?.subject}{assignment && ' · ' + assignment.section}</p>
+        <p>Scan the code in the APPROVE student app.</p>
+      </section>
+      <section className="card codecard"><Display account={account} id={active.id} onClosed={finish}/></section>
+    </div>
+  </main>;
+  return <div className="workspace-shell">
+    <WorkspaceNav title="Faculty workspace" current={review ? 'review' : history ? 'reports' : 'classes'} links={[
+      {icon:'classes',label:'Classes',select:() => {setReview(null); setHistory(false);}},
+      {icon:'reports',label:'Reports',select:() => {setReview(null); setHistory(true);}},
+      ...(review ? [{icon:'review' as const,label:'Private review',select:() => {}}] : []),
+    ]}/>
+    {review ? <Review account={account} session={review} onBack={() => setReview(null)}/> :
+      history ? <History account={account} onBack={() => setHistory(false)} onReview={setReview}/> :
+    <main id="main-content" tabIndex={-1}>
+      <div className="page-heading">
+        <p className="eyebrow">{active ? 'Attendance in progress' : 'Teaching overview'}</p>
+        <h1>{active ? 'Live classroom' : 'Class sessions'}<span>.</span></h1>
+        <p>{active ? 'Manage the current session or switch to a clean view for the projector.' :
+          'Open a class, resume check-in, or review a closed session.'}</p>
+      </div>
+      {!active && <div className="stats" aria-label="Your classes at a glance">
+        <div><span>Teaching assignments</span><strong>{workspace.assignments.length}</strong></div>
+        <div><span>Open classes</span><strong>{workspace.sessions.length}</strong></div>
+        <div><span>Recent closed classes</span><strong>{workspace.recent_closed.length}</strong></div>
+      </div>}
       {error && <p role="alert">{error}</p>}
       {active ? (
         <div className="grid live">
-          <section>
+          <section className="card live-details">
+            <p className="eyebrow">Session #{active.id}</p>
             <h2>{active.topic}</h2>
             <p>
               {assignment?.subject} · {assignment?.section}
@@ -226,9 +259,10 @@ function Classroom({ account }: { account: Account }) {
                 </div>
               </>
             ) : (
-              <button className="secondary" onClick={() => setConfirm(true)}>
-                Close class
-              </button>
+              <div className="actions">
+                <button onClick={() => setProjected(true)}>Open projector view</button>
+                <button className="secondary" onClick={() => setConfirm(true)}>Close class</button>
+              </div>
             )}
           </section>
           <section className="card codecard">
@@ -243,6 +277,7 @@ function Classroom({ account }: { account: Account }) {
       ) : (
         <div className="grid">
           <form className="card" onSubmit={start}>
+            <p className="eyebrow">New session</p>
             <h2>Start a class</h2>
             <label>
               Teaching assignment
@@ -283,7 +318,7 @@ function Classroom({ account }: { account: Account }) {
               Start class
             </button>
           </form>
-          <aside>
+          <aside className="card class-list">
             <h2>Open classes</h2>
             {closed && (
               <div className="notice">
@@ -329,25 +364,29 @@ function Classroom({ account }: { account: Account }) {
           </aside>
         </div>
       )}
-    </main>
-  );
+    </main>}
+  </div>;
 }
 
 function App() {
   const [account, setAccount] = useState<({kind: 'faculty'; session: Account} | {kind: 'admin'; session: AdminAccount}) | null>(null);
+  const [projected, setProjected] = useState(false);
   return (
     <>
-      <header>
+      {!projected && <>
+      <a className="skip-link" href="#main-content">Skip to content</a>
+      <header className="topbar">
         <div className="brand">
           <img className="brand-logo" src="/approve-logo.png" width={40} height={40} alt="" />
-          APPROVE
+          <div><strong>APPROVE</strong><span>Attendance workspace</span></div>
         </div>
         {account && (
           <div className="identity">
-            {account.session.username}
+            <span title={account.session.username}>{account.session.username}</span>
             <button
               onClick={() => {
                 void account.session.signOut().catch(() => {});
+                setProjected(false);
                 setAccount(null);
               }}
             >
@@ -356,8 +395,9 @@ function App() {
           </div>
         )}
       </header>
+      </>}
       {account?.kind === 'admin' ? <AdminRoster account={account.session}/> :
-        account?.kind === 'faculty' ? <Classroom account={account.session}/> :
+        account?.kind === 'faculty' ? <Classroom account={account.session} projected={projected} setProjected={setProjected}/> :
           <Login authenticate={async (username, password) => {
             if (adminPortal) setAccount({kind: 'admin', session: await adminSignIn(username, password)});
             else setAccount({kind: 'faculty', session: await signIn(username, password)});

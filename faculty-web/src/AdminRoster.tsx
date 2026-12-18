@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from 'react';
 import { ApiError, type AdminAccount, type RosterSection } from './api';
 import { FacultyOnboarding } from './FacultyOnboarding';
 import { SemesterExport } from './SemesterExport';
+import { WorkspaceNav } from './WorkspaceNav';
 
 type Row = { row: number; enrollment_number: string | null; full_name: string | null; email: string | null; errors: string[] };
 type Batch = { import_id: number; rows: Row[]; status: 'preview' | 'confirmed' };
@@ -99,7 +100,17 @@ function DeviceApprovals({ account }: { account: AdminAccount }) {
   </section>;
 }
 
+const adminPages = [
+  {icon:'roster',label:'Roster import',heading:'Roster imports',summary:'Preview Excel rows and fix errors before creating student accounts.'},
+  {icon:'student',label:'Student activation',heading:'Student activation',summary:'Issue a one-time sign-in code to an enrolled student.'},
+  {icon:'device',label:'Device approvals',heading:'Device approvals',summary:'Review student requests and compare the fingerprint on each phone.'},
+  {icon:'faculty',label:'Faculty accounts',heading:'Faculty accounts',summary:'Create an account, assign teaching, and issue a first sign-in code.'},
+  {icon:'reports',label:'Semester reports',heading:'Semester reports',summary:'Download CSV or Excel for the whole semester or a single section.'},
+] as const;
+
 export function AdminRoster({ account }: { account: AdminAccount }) {
+  const [page, setPage] = useState<(typeof adminPages)[number]['icon']>('roster');
+  const selectedPage = adminPages.find(item => item.icon === page)!;
   const [sectionId, setSectionId] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [batch, setBatch] = useState<Batch | null>(null);
@@ -155,10 +166,17 @@ export function AdminRoster({ account }: { account: AdminAccount }) {
     } finally { setBusy(false); }
   }
 
-  return <main className="roster">
-    <p className="eyebrow">Administrator workspace</p>
-    <h1>Roster imports<span>.</span></h1>
-    {receipt ? <section className="card" role="status">
+  return <div className="workspace-shell">
+    <WorkspaceNav title="Admin workspace" current={page} links={adminPages.map(item => ({
+      icon:item.icon,label:item.label,select:() => setPage(item.icon),
+    }))}/>
+    <main className="roster" id="main-content" tabIndex={-1}>
+      <div className="page-heading">
+        <p className="eyebrow">Administrator workspace</p>
+        <h1>{selectedPage.heading}<span>.</span></h1>
+        <p>{selectedPage.summary}</p>
+      </div>
+    {page === 'roster' && (receipt ? <section className="card" role="status">
       <h2>Import confirmed</h2>
       <p>{section && sectionName(section)}</p>
       <p>Import #{receipt.id} · {receipt.count} student accounts created and enrolled. Activation is pending.</p>
@@ -194,10 +212,12 @@ export function AdminRoster({ account }: { account: AdminAccount }) {
         {uncertain ? <button disabled={busy} onClick={checkStatus}>Check import status</button> :
           <button disabled={busy || !batch.rows.length || invalid > 0} onClick={confirm}>Confirm import</button>}
       </section>}
-    </>}
-    <FacultyOnboarding account={account}/>
-    <SemesterExport read={account.read} role="admin" scopes={account.workspace.map(s => ({...s, section_id:s.id, section:s.name}))}/>
-    <StudentActivation account={account}/>
-    <DeviceApprovals account={account}/>
-  </main>;
+    </>)}
+    {page === 'faculty' && <FacultyOnboarding account={account}/>}
+    {page === 'reports' && <SemesterExport read={account.read} role="admin"
+      scopes={account.workspace.map(s => ({...s, section_id:s.id, section:s.name}))}/>}
+    {page === 'student' && <StudentActivation account={account}/>}
+    {page === 'device' && <DeviceApprovals account={account}/>}
+    </main>
+  </div>;
 }

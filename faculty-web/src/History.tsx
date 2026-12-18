@@ -85,20 +85,24 @@ export function History({ account, onBack, onReview }: {
   if (from) query.set('from_date', from);
   if (to) query.set('to_date', to);
   const path = `faculty/assignments/${id}/history?${query}`;
-  return <main>
-    <button className="secondary" onClick={onBack}>Back to classes</button>
-    <h1>Attendance history</h1>
+  return <main id="main-content" tabIndex={-1}>
+    <div className="page-heading">
+      <p className="eyebrow">Reporting</p>
+      <h1>Attendance history<span>.</span></h1>
+      <p>Review closed sessions or export a full semester across your classes.</p>
+      <button className="secondary" onClick={onBack}>Back to classes</button>
+    </div>
     <SemesterExport read={account.read} role="faculty" scopes={assignments}/>
     {id === undefined ? <p>No teaching assignments.</p> : <>
-      <label>Class and semester
+      <div className="card history-filter"><label>Class and semester
         <select value={id} onChange={e => setId(Number(e.target.value))}>
           {assignments.map(a => <option key={a.id} value={a.id}>
             {a.code} · {a.subject} · {a.section} · Semester {a.semester} · {a.academic_year}
           </option>)}
         </select>
-      </label>
+      </label></div>
       <SummaryCard key={id} account={account} id={id}/>
-      <section><h2>Closed sessions</h2>
+      <section className="closed-sessions"><h2>Closed sessions</h2>
         <div className="actions"><label>From date (UTC)<input type="date" value={from} onChange={e => setFrom(e.target.value)}/></label>
           <label>Through date (UTC)<input type="date" value={to} onChange={e => setTo(e.target.value)}/></label></div>
         {from && to && from > to ? <p role="alert">Choose an end date on or after the start date.</p> :

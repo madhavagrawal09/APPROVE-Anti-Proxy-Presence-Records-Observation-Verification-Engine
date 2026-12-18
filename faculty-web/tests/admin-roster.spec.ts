@@ -19,6 +19,7 @@ test('admin can issue and hide a code for a previously imported student', async 
   await page.getByLabel('Username').fill('test-admin');
   await page.getByLabel('Password').fill('synthetic-password');
   await page.getByRole('button', {name:'Sign in'}).click();
+  await page.getByRole('button', {name:'Student activation',exact:true}).click();
   await page.getByLabel('Student enrollment number').fill('DEMO-1');
   await page.getByRole('button', {name:'Generate activation code'}).click();
   await expect(page.getByLabel('One-time activation code')).toHaveValue(code);
@@ -46,6 +47,7 @@ test('device approval requires explicit confirmation of the shown fingerprint', 
   await page.getByLabel('Username').fill('test-admin');
   await page.getByLabel('Password').fill('synthetic-password');
   await page.getByRole('button', {name:'Sign in'}).click();
+  await page.getByRole('button', {name:'Device approvals',exact:true}).click();
   await page.getByRole('button', {name:'Refresh device requests'}).click();
   await expect(page.getByText(fingerprint, {exact:true})).toBeVisible();
   await page.getByRole('button', {name:'Review for approval'}).click();

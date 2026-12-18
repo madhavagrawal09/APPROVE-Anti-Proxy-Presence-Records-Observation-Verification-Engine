@@ -47,6 +47,7 @@ test('admin provisions faculty and faculty activates without device binding', as
   await page.getByLabel('Username', {exact:true}).fill('fixture-admin');
   await page.getByLabel('Password', {exact:true}).fill(password);
   await page.getByRole('button', {name:'Sign in', exact:true}).click();
+  await page.getByRole('button', {name:'Faculty accounts',exact:true}).click();
   await page.getByRole('button', {name:'Set up faculty'}).click();
   await page.getByLabel('Faculty username').fill(faculty.username);
   await page.getByLabel('Faculty full name').fill(faculty.full_name);

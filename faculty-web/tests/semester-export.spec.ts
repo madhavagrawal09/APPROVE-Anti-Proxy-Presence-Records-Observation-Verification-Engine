@@ -32,6 +32,7 @@ for (const role of ['faculty', 'admin'] as const) {
     await page.getByLabel('Password',{exact:true}).fill('fixture-password');
     await page.getByRole('button',{name:'Sign in',exact:true}).click();
     if (role === 'faculty') await page.getByRole('button',{name:'Attendance history and reports'}).click();
+    else await page.getByRole('button', {name:'Semester reports', exact:true}).click();
     await page.getByLabel('Export semester',{exact:true}).selectOption('11');
     const csv = page.waitForEvent('download');
     await page.getByRole('button',{name:'Download semester CSV'}).click();
