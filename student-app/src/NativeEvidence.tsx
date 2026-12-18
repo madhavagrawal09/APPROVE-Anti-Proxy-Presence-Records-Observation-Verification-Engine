@@ -37,7 +37,8 @@ export function DeviceEnrollment({base, auth, visible, expire}: {base: string; a
   }, [base, auth]);
   if (!evidenceBridge || !visible) return null;
   return <View style={styles.panel}>
-    <Text accessibilityLiveRegion="polite">{busy ? 'Checking device binding…' : receipt?.status === 'BOUND' ?
+    <Text style={styles.heading}>Device approval</Text>
+    <Text style={styles.copy} accessibilityLiveRegion="polite">{busy ? 'Checking device binding…' : receipt?.status === 'BOUND' ?
       'This phone is bound.' : receipt?.status === 'PENDING' ? 'Device request sent. Ask your administrator to approve this phone.' : 'Device binding not confirmed.'}</Text>
     {receipt?.status === 'PENDING' && <Text selectable style={styles.key}>Fingerprint: {receipt.fingerprint}</Text>}
     {!!error && <Text accessibilityRole="alert">{error}</Text>}
@@ -123,6 +124,8 @@ export function NativeEvidence({base, auth, session, onPresent, expire}: Props) 
   }
   return <View style={styles.panel}>
     {session ? <>
+      <Text style={styles.heading}>Complete verification</Text>
+      <Text style={styles.copy}>Verify the room and registered device while class is open.</Text>
       {button(verified.room ? 'Room evidence confirmed' : 'Scan room anchor', 'room', verified.room)}
       {button(verified.device ? 'Device evidence confirmed' : 'Sign device challenge', 'device', verified.device)}
     </> : <>
@@ -135,6 +138,10 @@ export function NativeEvidence({base, auth, session, onPresent, expire}: Props) 
   </View>;
 }
 const styles = StyleSheet.create({
-  panel: {gap: 10}, button: {paddingVertical: 12, paddingHorizontal: 14, borderColor: '#719486', borderWidth: 1, borderRadius: 8},
-  label: {fontWeight: '600', color: '#143E35'}, key: {fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace'},
+  panel: {gap: 9, padding: 12, borderWidth: 1, borderColor: '#D6DFEB', borderRadius: 12, backgroundColor: '#FFF'},
+  button: {paddingVertical: 10, paddingHorizontal: 12, minHeight: 44, justifyContent:'center',
+    borderColor: '#BDCCE0', borderWidth: 1, borderRadius: 9, backgroundColor: '#F5F8FD'},
+  heading: {fontSize:15, fontWeight: '700', color:'#16243B'},
+  copy: {fontSize:14, lineHeight:20, color:'#465971'},
+  label: {fontWeight: '600', color: '#244575'}, key: {fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace'},
 });

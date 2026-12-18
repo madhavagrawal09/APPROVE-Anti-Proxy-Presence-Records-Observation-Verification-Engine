@@ -65,3 +65,38 @@ test('a failed rotation clears the display and a closed class cannot redisplay i
   await page.clock.fastForward(30001);
   expect(issued).toBe(3);
 });
+
+test('projector view shows only the class QR and hides private controls', async ({page}) => {
+  await page.setViewportSize({width:390,height:844});
+  await page.route('**/api/v1/**', async route => {
+    const path = new URL(route.request().url()).pathname.replace('/api/v1/', '');
+    if (path === 'auth/login') return route.fulfill({json:{access_token:'fixture',refresh_token:'fixture'}});
+    if (path === 'faculty/workspace') return route.fulfill({json:{
+      assignments:[{id:1,code:'CD-303',subject:'Data Structures',section:'A',branch:'CD',section_id:2,
+        semester:3,semester_id:3,academic_year:'2026–27'}],
+      rooms:[{id:2,name:'Demo classroom'}], sessions:[{id:3,room_id:2,assignment_id:1,topic:'Tree traversal'}],
+      recent_closed:[{id:4,room_id:2,assignment_id:1,topic:'Previous class',closed_at:'2030-01-01T00:01:00Z'}],
+    }});
+    if (path === 'faculty/sessions/3/qr') return route.fulfill({json:{
+      scan_payload:'approve:check-in:v1:3:qr1.'+'a'.repeat(64),
+      issued_at:'2030-01-01T00:00:00Z',expires_at:'2030-01-01T00:00:30Z',
+    }});
+    throw new Error('Unexpected route '+path);
+  });
+  await page.goto('/');
+  await page.getByLabel('Username',{exact:true}).fill('private-instructor');
+  await page.getByLabel('Password',{exact:true}).fill('fixture-password');
+  await page.getByRole('button',{name:'Sign in',exact:true}).click();
+  await expect(page.getByRole('navigation',{name:'Faculty workspace'})).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.getByRole('button',{name:/Tree traversal.*Resume/}).click();
+  await page.getByRole('button',{name:'Open projector view',exact:true}).click();
+  await expect(page.getByLabel('Projector view',{exact:true})).toBeVisible();
+  await expect(page.getByText('private-instructor',{exact:true})).toHaveCount(0);
+  await expect(page.getByRole('navigation',{name:'Faculty workspace'})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Close class',exact:true})).toHaveCount(0);
+  await expect(page.locator('.qr svg')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button',{name:'Open projector view',exact:true})).toBeVisible();
+});

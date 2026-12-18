@@ -9,13 +9,17 @@ import { AttendanceReport } from './src/AttendanceReport';
 
 const base = process.env.EXPO_PUBLIC_API_URL || (Platform.OS === 'android'
   ? 'http://10.0.2.2:8765/api/v1' : 'http://127.0.0.1:8765/api/v1');
-const ink = '#143E35', accent = '#C7E9A3';
+const ink = '#16243B', brand = '#2955AE', accent = '#DCE8FF';
 const message = (err: unknown) => err instanceof Error ? err.message : 'Please try again.';
 
-function Button({ label, onPress, disabled = false }: { label: string; onPress: () => void; disabled?: boolean }) {
-  return <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled}
-    onPress={onPress} style={({ pressed }) => [s.button, { opacity: disabled ? .55 : pressed ? .8 : 1 }]}>
-    <Text style={s.buttonText}>{label}</Text><Text accessible={false} style={s.arrow}>→</Text>
+function Button({ label, onPress, disabled = false, secondary = false }: {
+  label: string; onPress: () => void; disabled?: boolean; secondary?: boolean;
+}) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled}
+    onPress={onPress} style={({ pressed }) => [s.button, secondary && s.secondaryButton,
+      { opacity: disabled ? .56 : pressed ? .81 : 1 }]}>
+    <Text style={[s.buttonText, secondary && s.secondaryText]}>{label}</Text>
+    <Text accessible={false} style={[s.arrow, secondary && s.secondaryText]}>→</Text>
   </Pressable>;
 }
 
@@ -46,7 +50,7 @@ function Activate({ done }: {done: (activated: boolean) => void}) {
         editable={!busy} secureTextEntry autoComplete="new-password" onSubmitEditing={submit}/>
       {!!error && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
       <Button label={busy ? 'Activating…' : 'Set password'} disabled={busy || !code.trim() || !password || !confirm} onPress={submit}/>
-      <Button label="Back to sign-in" disabled={busy} onPress={() => done(false)}/>
+      <Button secondary label="Back to sign-in" disabled={busy} onPress={() => done(false)}/>
     </View>
   </>;
 }
@@ -77,7 +81,7 @@ function SignIn({ onLogin, notice }: { onLogin: (auth: Auth) => void; notice: st
       {!!error && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
       <Button label={busy ? 'Signing in…' : 'Sign in'} disabled={busy || !username.trim() || !password} onPress={submit}/>
     </View>
-    <Button label="Activate account" disabled={busy} onPress={() => {
+    <Button secondary label="Activate account" disabled={busy} onPress={() => {
       setPassword(''); setError(''); setActivated(false); setActivating(true);
     }}/>
   </>;
@@ -138,14 +142,17 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
     present: 'Present', pending: 'Pending review', rescan: 'Scan a fresh code', error: 'Request unavailable' };
   return <>
     <Text accessibilityRole="header" style={s.heading}>{titles[screen.kind]}</Text>
+    {screen.kind === 'ready' && <View style={s.scanCard}>
+      <View style={s.scanSymbol}><Text accessible={false} style={s.scanGlyph}>⌗</Text></View>
+      <Text style={s.scanTitle}>Classroom scanner</Text>
+      <Text style={s.supporting}>Point your camera at the rotating QR your faculty member displays.</Text>
+      <Button label="Open scanner" onPress={start}/>
+    </View>}
     <DeviceEnrollment base={base} auth={auth} expire={expire} visible={screen.kind === 'ready'}/>
-    {screen.kind === 'ready' && <>
-      <Text style={s.intro}>Scan the rotating QR displayed by your faculty member.</Text>
-      <View style={s.scanCard}><View style={s.scanSymbol}><Text style={s.scanGlyph}>⌗</Text></View>
-        <Text style={s.scanTitle}>Classroom scanner</Text><Button label="Open scanner" onPress={start}/></View>
+    {screen.kind === 'ready' && <View style={s.utility}>
+      <Button secondary label="My attendance report" onPress={() => set({kind: 'report'})}/>
       <NativeEvidence base={base} auth={auth} expire={expire}/>
-      <Button label="My attendance report" onPress={() => set({kind: 'report'})}/>
-    </>}
+    </View>}
     {screen.kind === 'report' && <AttendanceReport base={base} auth={auth} expire={expire}
       onBack={() => set({kind: 'ready'})}/>}
     {screen.kind === 'camera' && <>
@@ -154,7 +161,7 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
         barcodeScannerSettings={{ barcodeTypes: ['qr'] }} onBarcodeScanned={({ data }) => scanned(data)}
         onMountError={() => set({ kind: 'error', text: 'The camera could not start. Check camera access and try again.' })}/>}
         <View pointerEvents="none" style={s.frame}/></View>
-      <Button label="Cancel scan" onPress={() => set({ kind: 'ready' })}/>
+      <Button secondary label="Cancel scan" onPress={() => set({ kind: 'ready' })}/>
     </>}
     {screen.kind === 'waiting' && <ActivityIndicator accessibilityLabel={titles[screen.kind]} color={ink}/>}
     {screen.kind === 'legacy' && <View style={s.card}><Text style={s.copy}>This classroom code needs a session number. Ask your faculty member for it.</Text>
@@ -162,8 +169,13 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
         keyboardType="number-pad" maxLength={10} onChangeText={setSession}/>
       <Button label="Check in" disabled={!validSession(session)} onPress={() => {
         if (!gate.current) { gate.current = true; void send(session, screen.proof); }
-      }}/><Button label="Scan another code" onPress={start}/></View>}
-    {(screen.kind === 'pending' || screen.kind === 'present') && <View style={s.card}><Text style={s.receiptMark}>✓</Text>
+      }}/><Button secondary label="Scan another code" onPress={start}/></View>}
+    {(screen.kind === 'pending' || screen.kind === 'present') && <View style={s.card}>
+      <View style={[s.receiptBadge, screen.kind === 'present' ? s.presentBadge : s.pendingBadge]}>
+        <Text accessible={false} style={[s.receiptMark, screen.kind === 'present' ? s.presentMark : s.pendingMark]}>
+          {screen.kind === 'present' ? '✓' : '…'}
+        </Text>
+      </View>
       <Text style={s.copy}>{screen.kind === 'present' ? 'Your attendance was recorded as present.' : 'Your QR was accepted. Your check-in is awaiting faculty review.'}</Text>
       <View style={s.row}><Text style={s.label}>Session</Text><Text style={s.value}>#{screen.session}</Text></View>
       <View style={s.row}><Text style={s.label}>Attempt recorded</Text><Text style={s.value}>{new Date(screen.at).toLocaleString()}</Text></View>
@@ -175,7 +187,7 @@ function Attendance({ auth, expire }: { auth: Auth; expire: (text: string) => vo
     {screen.kind === 'error' && <View style={s.card}><Text accessibilityRole="alert" style={s.copy}>{screen.text}</Text>
       {permission?.canAskAgain === false && Platform.OS !== 'web' &&
         <Button label="Open settings" onPress={() => { void Linking.openSettings().catch(() => {}); }}/>}
-      <Button label="Back to check-in" onPress={() => set({ kind: 'ready' })}/></View>}
+      <Button secondary label="Back to check-in" onPress={() => set({ kind: 'ready' })}/></View>}
   </>;
 }
 
@@ -190,25 +202,51 @@ export default function App() {
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.page}><View style={s.shell}>
         <View style={s.nav}><View style={s.brand}><Image source={require('./assets/approve-logo.png')} style={s.brandLogo} resizeMode="contain" accessible={false}/><Text style={s.wordmark}>APPROVE</Text></View>
           {auth && <Pressable accessibilityRole="button" hitSlop={10} onPress={() => leave()}><Text style={s.link}>Sign out</Text></Pressable>}</View>
+        <Text style={s.eyebrow}>Student workspace</Text>
         {auth ? <Attendance auth={auth} expire={leave}/> : <SignIn onLogin={setAuth} notice={notice}/>}
       </View></ScrollView>
     </KeyboardAvoidingView></SafeAreaView></SafeAreaProvider>;
 }
 
 const s = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#F4F6F1' }, page: { flexGrow: 1, alignItems: 'center', paddingHorizontal: 22, paddingBottom: 44 },
-  shell: { width: '100%', maxWidth: 480 }, nav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 24, borderBottomWidth: 1, borderColor: '#CDD8CE', marginBottom: 42 },
-  brand: { flexDirection: 'row', alignItems: 'center', gap: 10 }, brandLogo: { width: 40, height: 40, borderRadius: 9 },
-  wordmark: { fontSize: 18, color: ink, fontWeight: '800', letterSpacing: 2 },
-  link: { color: ink, textDecorationLine: 'underline', fontSize: 15 }, heading: { fontSize: 38, fontWeight: '700', letterSpacing: -1.6, color: ink, marginBottom: 12 },
-  intro: { color: '#485E54', fontSize: 17, lineHeight: 25, marginBottom: 26 }, card: { padding: 22, gap: 14, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#D0DACF', borderRadius: 18 },
-  label: { fontSize: 15, fontWeight: '600', color: ink }, input: { backgroundColor: '#F8FAF7', borderColor: '#A6B7A9', borderRadius: 8, borderWidth: 1, minHeight: 48, paddingHorizontal: 12, color: ink, fontSize: 16 },
-  button: { backgroundColor: ink, borderRadius: 9, paddingHorizontal: 18, minHeight: 50, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 6 },
-  buttonText: { color: '#FFF', fontWeight: '600', fontSize: 16 }, arrow: { color: accent, fontSize: 21 },
-  warning: { color: '#8E371B', fontSize: 15 }, copy: { fontSize: 17, lineHeight: 25, color: ink }, value: { color: ink, fontSize: 15, flexShrink: 1, textAlign: 'right' },
-  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderTopWidth: 1, borderColor: '#D0DACF', paddingTop: 12, gap: 12 },
-  scanCard: { backgroundColor: '#DAE8D4', padding: 24, borderRadius: 18, gap: 14 }, scanTitle: { color: ink, fontSize: 22, fontWeight: '600' },
-  scanSymbol: { borderWidth: 2, borderColor: ink, borderRadius: 12, width: 54, height: 54, alignItems: 'center', justifyContent: 'center' },
-  scanGlyph: { fontSize: 34, color: ink }, camera: { aspectRatio: 1, width: '100%', backgroundColor: '#162B24', alignItems: 'center', justifyContent: 'center', borderRadius: 18, overflow: 'hidden', marginBottom: 10 },
-  frame: { width: '68%', height: '68%', borderRadius: 14, borderColor: accent, borderWidth: 3 }, receiptMark: { color: ink, fontSize: 28, fontWeight: '700' },
+  safe: { flex: 1, backgroundColor: '#F3F6FB' },
+  page: { flexGrow: 1, alignItems: 'center', paddingHorizontal: 20, paddingBottom: 42 },
+  shell: { width: '100%', maxWidth: 480 },
+  nav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10,
+    paddingVertical: 18, borderBottomWidth: 1, borderColor: '#D6DFEB', marginBottom: 28 },
+  brand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  brandLogo: { width: 40, height: 40, borderRadius: 9 },
+  wordmark: { fontSize: 17, color: ink, fontWeight: '800', letterSpacing: 1.9 },
+  link: { color: '#20458F', textDecorationLine: 'underline', fontSize: 15, paddingVertical: 8 },
+  eyebrow: { textTransform: 'uppercase', color: '#31588E', letterSpacing: 1.5, fontSize: 11, fontWeight: '700', marginBottom: 8 },
+  heading: { fontSize: 38, fontWeight: '700', letterSpacing: -1.7, color: ink, marginBottom: 11 },
+  intro: { color: '#465971', fontSize: 16, lineHeight: 24, marginBottom: 18 },
+  card: { padding: 19, gap: 12, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#D6DFEB',
+    borderRadius: 16, marginBottom: 10 },
+  label: { fontSize: 15, fontWeight: '600', color: ink },
+  input: { backgroundColor: '#FBFCFF', borderColor: '#AEBED2', borderRadius: 9,
+    borderWidth: 1, minHeight: 48, paddingHorizontal: 12, color: ink, fontSize: 16 },
+  button: { backgroundColor: brand, borderRadius: 9, borderWidth: 1, borderColor: brand, paddingHorizontal: 14,
+    paddingVertical: 10, minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 6, gap: 10 },
+  secondaryButton: { backgroundColor: '#FFF', borderColor: '#BDCCE0' },
+  buttonText: { color: '#FFF', fontWeight: '600', fontSize: 16, flexShrink: 1 },
+  secondaryText: { color: '#244575' }, arrow: { color: accent, fontSize: 21 },
+  warning: { color: '#8C281F', fontSize: 15 }, copy: { fontSize: 16, lineHeight: 24, color: '#324B68' },
+  value: { color: ink, fontSize: 16, fontWeight: '600', flexShrink: 1 },
+  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+    borderTopWidth: 1, borderColor: '#D6DFEB', paddingTop: 12, gap: 12 },
+  scanCard: { backgroundColor: '#E4EDFE', borderColor: '#CBDDF9', borderWidth: 1,
+    padding: 19, borderRadius: 16, gap: 8, marginBottom: 12 },
+  scanTitle: { color: ink, fontSize: 23, fontWeight: '700', letterSpacing: -.5 },
+  supporting: { color: '#354F73', fontSize: 15, lineHeight: 22 },
+  scanSymbol: { backgroundColor: '#FFF', borderColor: '#BDCCE0', borderWidth: 1, borderRadius: 12,
+    width: 46, height: 46, alignItems: 'center', justifyContent: 'center' },
+  scanGlyph: { fontSize: 32, color: brand }, utility: { gap: 9, marginTop: 4 },
+  camera: { aspectRatio: 1, width: '100%', backgroundColor: '#101F36', alignItems: 'center',
+    justifyContent: 'center', borderRadius: 16, overflow: 'hidden', marginBottom: 10 },
+  frame: { width: '68%', height: '68%', borderRadius: 14, borderColor: '#FFF', borderWidth: 3 },
+  receiptBadge: { width: 48, height: 48, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  presentBadge: { backgroundColor: '#E0F4EB' }, pendingBadge: { backgroundColor: '#FFF0D1' },
+  receiptMark: { fontSize: 26, fontWeight: '700' },
+  presentMark: { color: '#126047' }, pendingMark: { color: '#77450E' },
 });

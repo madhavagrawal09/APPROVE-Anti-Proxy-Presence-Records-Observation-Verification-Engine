@@ -45,6 +45,7 @@ export function Review({
   session: ClassSession;
   onBack: () => void;
 }) {
+  const [filter, setFilter] = useState<Status | 'ALL'>('ALL');
   const [rows, setRows] = useState<Row[] | null>(null);
   const [editing, setEditing] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -100,8 +101,9 @@ export function Review({
       setBusy(false);
     }
   }
+  const visible = rows?.filter(row => filter === 'ALL' || row.status === filter);
   return (
-    <main>
+    <main id="main-content" tabIndex={-1}>
       <button className="secondary" onClick={onBack} disabled={busy}>
         ← Class sessions
       </button>
@@ -110,15 +112,26 @@ export function Review({
         Review attendance<span>.</span>
       </h1>
       <h2>{session.topic}</h2>
+      <p className="privacy-note">Private roster. Stop sharing your screen before reviewing student records.</p>
+      {rows && rows.length > 0 && <label className="review-filter">Show attendance status
+        <select aria-label="Show attendance status" value={filter} disabled={busy || editing !== null}
+          onChange={e => setFilter(e.target.value as Status | 'ALL')}>
+          <option value="ALL">All students ({rows.length})</option>
+          {Object.entries(labels).map(([value, text]) => <option key={value} value={value}>
+            {text} ({rows.filter(row => row.status === value).length})
+          </option>)}
+        </select>
+      </label>}
       {message && <p role="status">{message}</p>}
       {error && <p role="alert">{error}</p>}
       {rows === null && (busy ? <p>Loading roster…</p> : <button onClick={load}>Reload roster</button>)}
       {rows?.length === 0 && <p>No students were on this class roster.</p>}
-      {rows?.map((row) => (
+      {!!rows?.length && visible?.length === 0 && <p>No students match this status.</p>}
+      <div className="review-list">{visible?.map((row) => (
         <article key={row.student_id} className="card record">
           <div className="record-head">
             <h3>{row.full_name}</h3>
-            <strong>{labels[row.status]}</strong>
+            <strong className={`status-pill status-${row.status.toLowerCase()}`}>{labels[row.status]}</strong>
           </div>
           <p>
             {row.enrollment_number} · {evidence(row)}
@@ -177,7 +190,7 @@ export function Review({
             </button>
           )}
         </article>
-      ))}
+      ))}</div>
     </main>
   );
 }
