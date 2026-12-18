@@ -47,7 +47,7 @@ test('a failed rotation clears the display and a closed class cannot redisplay i
   await page.clock.install();
   await page.goto('/');
   await page.getByLabel('Username').fill('synthetic-faculty');
-  await page.getByLabel('Password').fill('synthetic-password');
+  await page.getByLabel('Password', {exact:true}).fill('synthetic-password');
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.getByLabel('Class topic').fill('Optics');
   await page.getByRole('button', { name: 'Start class' }).click();

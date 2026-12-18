@@ -1941,3 +1941,73 @@ def test_admin_directory_writes_are_audited_and_preserve_attendance(client, teac
                                                      "full_name": name["full_name"], "reason": name["reason"]}
         assignment_event = db.query(AuditLog).filter_by(action="teaching_assignment.create", entity_id=str(assignment_id)).one()
         assert json.loads(assignment_event.details)["reason"] == assignment["reason"]
+
+
+@pytest.mark.parametrize("preview", [[(f"{i:05d}", f"Demo Student {i}") for i in range(100)]], indirect=True)
+@pytest.mark.parametrize("file_format", ["xlsx", "csv"])
+def test_bulk_roster_downloads_codes_once(client, database, preview, file_format):
+    from app.core import hash_token
+    from app.db import CredentialState
+
+    batch, _ = preview
+    path = f"admin/roster-imports/{batch}/confirm"
+    admin_headers = dict(client.headers)
+    client.headers.pop("Authorization")
+    assert client.post(path, params={"activation_format": file_format}).status_code == 401
+    client.headers.update(admin_headers)
+    faculty = post(client, "admin/faculty", {"username": "bulk-test-faculty",
+                   "employee_code": "BULK-TEST", "full_name": "Test Faculty"})
+    faculty_headers = activated_login(client, faculty)
+    assert client.post(path, params={"activation_format": file_format}, headers=faculty_headers).status_code == 403
+
+    result = client.post(path, params={"activation_format": file_format})
+    assert result.status_code == 200
+    assert "no-store" in result.headers["Cache-Control"]
+    assert result.headers["Content-Disposition"].endswith(f"activation-codes.{file_format}\"")
+    if file_format == "xlsx":
+        sheet = load_workbook(io.BytesIO(result.content), read_only=True).active
+        rows = list(sheet.values)
+    else:
+        rows = list(csv.reader(io.StringIO(result.content.decode("utf-8-sig"))))
+    assert tuple(rows[0]) == ("Enrollment number", "Student name", "Activation code")
+    entries = rows[1:]
+    assert [(r[0], r[1]) for r in entries] == [(f"{i:05d}", f"Demo Student {i}") for i in range(100)]
+    assert len({r[2] for r in entries}) == 100
+
+    with database() as db:
+        states = db.query(User, CredentialState).join(CredentialState).filter(User.username.in_(
+            [r[0] for r in entries])).all()
+        assert len(states) == 100
+        state_by_user = {u.username: s for u, s in states}
+        for number, _, code in entries:
+            state = state_by_user[number]
+            assert state.pending and state.code_digest == hash_token(code)
+            assert state.expires_at > datetime.now(timezone.utc)
+        assert db.query(AuditLog).filter_by(action="activation.issue", details=None).count() == 101
+
+    code = entries[0][2]
+    assert client.post(path, params={"activation_format": file_format}).status_code == 404
+    assert code not in client.get(f"admin/roster-imports/{batch}").text
+    student = entries[0][0]
+    assert client.post("auth/login", json={"username": student, "password": PASSWORD}).status_code == 401
+    payload = {"code": code, "new_password": PASSWORD}
+    assert client.post("auth/activate", json=payload).status_code == 200
+    assert client.post("auth/activate", json=payload).status_code == 400
+    assert login(client, student, PASSWORD)
+
+
+def test_bulk_roster_export_failure_rolls_back_import(client, database, preview, monkeypatch):
+    from app import main
+
+    batch, _ = preview
+    def fail(*args):
+        raise RuntimeError("test exporter failed")
+    with monkeypatch.context() as patch:
+        patch.setattr(main, "activation_file", fail)
+        with pytest.raises(RuntimeError, match="test exporter failed"):
+            client.post(f"admin/roster-imports/{batch}/confirm?activation_format=xlsx")
+    with database() as db:
+        assert db.get(RosterImport, batch).status == "preview"
+        assert db.query(Student).count() == 0
+        assert db.query(AuditLog).filter_by(action="activation.issue").count() == 0
+    assert client.post(f"admin/roster-imports/{batch}/confirm?activation_format=xlsx").status_code == 200

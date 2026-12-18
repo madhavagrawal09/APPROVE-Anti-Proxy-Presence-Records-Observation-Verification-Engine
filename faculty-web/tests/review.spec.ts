@@ -72,7 +72,7 @@ test('closed class review opens privately and reloads the winning decision on co
   });
   await page.goto('/');
   await page.getByLabel('Username').fill('faculty');
-  await page.getByLabel('Password').fill('synthetic-password');
+  await page.getByLabel('Password', {exact:true}).fill('synthetic-password');
   await page.getByRole('button', { name: 'Sign in' }).click();
   const recent = page.getByRole('button', { name: /Optics/ });
   await expect(recent).toBeVisible();
