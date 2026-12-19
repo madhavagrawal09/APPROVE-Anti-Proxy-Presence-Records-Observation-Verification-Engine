@@ -2011,3 +2011,50 @@ def test_bulk_roster_export_failure_rolls_back_import(client, database, preview,
         assert db.query(Student).count() == 0
         assert db.query(AuditLog).filter_by(action="activation.issue").count() == 0
     assert client.post(f"admin/roster-imports/{batch}/confirm?activation_format=xlsx").status_code == 200
+
+
+def test_admin_transfers_and_deenrolls_without_rewriting_sessions(client, teaching, database):
+    from app.db import Branch
+    section = teaching["assignment"]["section_id"]
+    data = client.get("admin/directory/students", params={"q":"test-01"}).json()["rows"][0]
+    student_id = data["student_id"]
+    path = f"admin/directory/students/{student_id}/enrollment"
+    with database() as db:
+        branch = db.get(Branch, teaching["branch_id"])
+        dept_id = branch.department_id
+    other = post(client, "branches", {"department_id":dept_id, "code":"OTHER", "name":"Other branch"})
+    target = post(client, "sections", {"branch_id":other["id"], "semester_id":teaching["semester_id"], "name":"B"})
+    payload = {"from_section_id":section, "to_section_id":target["id"], "reason":"Approved branch correction"}
+    for role in ("student", "teacher"):
+        assert client.post(path, json=payload, headers=teaching[role]).status_code == 403
+        assert client.get("admin/audit-history", headers=teaching[role]).status_code == 403
+    assert client.post(path, json={**payload, "reason":" "}).status_code == 422
+    assert client.post(path, json={**payload, "to_section_id":section}).status_code == 422
+    opened = client.post("faculty/sessions", json=teaching["start"], headers=teaching["teacher"]).json()["id"]
+    assert client.post(path, json=payload).status_code == 200
+    assert client.post(path, json=payload).status_code == 409
+    moved = client.get("admin/directory/students", params={"q":"test-01"}).json()["rows"][0]
+    assert moved["section_id"] == target["id"] and moved["branch"] == "OTHER"
+    with database() as db:
+        assert db.get(SessionParticipant, (opened, student_id)) is not None
+        db.add(AuditLog(action="credential.private", entity_type="user", entity_id="1",
+                        details=json.dumps({"secret":"synthetic-hidden-test-value"})))
+        db.commit()
+    assert client.post(f"faculty/sessions/{opened}/close", headers=teaching["teacher"]).status_code == 200
+    assert client.post(path, json={"from_section_id":target["id"], "reason":"Withdrawn from section"}).status_code == 200
+    assert client.get("admin/directory/students", params={"q":"test-01"}).json()["rows"][0]["section_id"] is None
+    fresh = client.post("faculty/sessions", json=teaching["start"], headers=teaching["teacher"]).json()["id"]
+    with database() as db:
+        assert db.get(AttendanceOutcome, (opened, student_id)).status == "ABSENT"
+        assert db.get(SessionParticipant, (fresh, student_id)) is None
+        assert db.query(Enrollment).filter_by(student_id=student_id).count() == 2
+    history = client.get("admin/audit-history")
+    assert history.status_code == 200 and history.headers["Cache-Control"] == "no-store"
+    assert "synthetic-hidden-test-value" not in history.text and "credential.private" not in history.text
+    rows = [row for row in history.json()["items"] if row["action"].startswith("directory.enrollment")]
+    assert [row["action"] for row in rows] == ["directory.enrollment.end", "directory.enrollment.transfer"]
+    assert rows[0]["reason"] == "Withdrawn from section"
+    assert "OTHER" in rows[1]["changes"]["to_section"] and rows[1]["actor"]
+    assert client.get("admin/audit-history", params={"action":"directory.enrollment.end"}).json()["items"] == [rows[0]]
+    assert client.get("admin/audit-history", params={"action":"credential.private"}).status_code == 422
+    assert client.post("admin/audit-history", json={}).status_code == 405

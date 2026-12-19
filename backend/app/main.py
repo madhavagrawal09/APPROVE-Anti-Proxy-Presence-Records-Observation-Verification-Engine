@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from app.core import settings,hash_password,verify_password,new_refresh_token,hash_token,access_token,decode_access
 from app.db import *
-from app import admin_directory, reports
+from app import admin_audit, admin_directory, reports
 from app.activation_export import activation_file
 from app.device import public_key, valid_signature
 from app.ble import advertisement
@@ -372,6 +372,71 @@ def correct_faculty_name(record_id: int, data: DirectoryNameEdit, response: Resp
                          actor: User = Depends(admin), db: Session = Depends(get_db)):
     response.headers["Cache-Control"] = "no-store"
     return correct_directory_name(db, actor, Faculty, "faculty", record_id, data)
+
+
+class EnrollmentEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    from_section_id: int = Field(gt=0)
+    to_section_id: int | None = Field(default=None, gt=0)
+    reason: DirectoryReason
+
+
+@app.post(cfg.api_v1_prefix + "/admin/directory/students/{record_id}/enrollment")
+def edit_directory_enrollment(record_id: int, data: EnrollmentEdit, response: Response,
+                              actor: User = Depends(admin), db: Session = Depends(get_db)):
+    # Lock the student to serialize roster work, including on SQLite.
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(update(Student).where(Student.id == record_id).values(full_name=Student.full_name))
+    student = db.scalar(select(Student.id).where(Student.id == record_id).with_for_update())
+    if student is None:
+        raise HTTPException(404, "Student record not found")
+    source = db.scalar(select(Enrollment).where(Enrollment.student_id == record_id,
+                       Enrollment.section_id == data.from_section_id).with_for_update())
+    if source is None or not source.is_active:
+        raise HTTPException(409, "Enrollment has changed. Reload the directory before retrying.")
+    from_section = db.get(Section, source.section_id)
+    to_section = None
+    destination = None
+    if data.to_section_id is not None:
+        if data.from_section_id == data.to_section_id:
+            raise HTTPException(422, "Choose a different section")
+        to_section = db.get(Section, data.to_section_id)
+        if to_section is None:
+            raise HTTPException(404, "Destination section not found")
+        if from_section.semester_id != to_section.semester_id:
+            raise HTTPException(422, "Choose a section in the same academic year and semester")
+        destination = db.scalar(select(Enrollment).where(Enrollment.student_id == record_id,
+                                Enrollment.section_id == to_section.id).with_for_update())
+        if destination is not None and destination.is_active:
+            raise HTTPException(409, "The student is already enrolled in the destination section")
+    # Existing session rosters and attendance decisions are deliberately untouched.
+    source.is_active = False
+    if to_section is not None:
+        if destination is None:
+            db.add(Enrollment(student_id=record_id, section_id=to_section.id, is_active=True))
+        else:
+            destination.is_active = True
+    def section_label(section):
+        return f"{db.get(Branch, section.branch_id).code} · {section.name} (#{section.id})"
+    details = {"from_section": section_label(from_section), "reason": data.reason}
+    if to_section is not None:
+        details["to_section"] = section_label(to_section)
+    action = "directory.enrollment.transfer" if to_section is not None else "directory.enrollment.end"
+    db.add(AuditLog(actor_user_id=actor.id, action=action, entity_type="student",
+                   entity_id=str(record_id), details=json.dumps(details, ensure_ascii=False)))
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return {"student_id": record_id, "section_id": data.to_section_id}
+
+
+@app.get(cfg.api_v1_prefix + "/admin/audit-history")
+def admin_audit_history(response: Response, action: Annotated[str | None, Query(max_length=80)] = None,
+                        before_id: Annotated[int | None, Query(gt=0)] = None,
+                        actor: User = Depends(admin), db: Session = Depends(get_db)):
+    if action is not None and action not in admin_audit.EVENTS:
+        raise HTTPException(422, "Unknown event type")
+    response.headers["Cache-Control"] = "no-store"
+    return admin_audit.history(db, action=action, before_id=before_id)
 
 
 @app.get(cfg.api_v1_prefix + "/admin/directory/students")

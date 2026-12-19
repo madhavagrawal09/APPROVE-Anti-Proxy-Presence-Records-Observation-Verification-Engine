@@ -4,6 +4,7 @@ import { FacultyOnboarding } from './FacultyOnboarding';
 import { SemesterExport } from './SemesterExport';
 import { AdminDirectory } from './AdminDirectory';
 import { AdminAudit } from './AdminAudit';
+import { AuditHistory } from './AuditHistory';
 import { DeviceReplacement } from './DeviceReplacement';
 import { WorkspaceNav } from './WorkspaceNav';
 
@@ -114,6 +115,7 @@ function DeviceApprovals({ account }: { account: AdminAccount }) {
 }
 
 const adminPages = [
+  {icon:'audit',label:'Audit history',heading:'Audit history',summary:'Review roster changes, assignments, and corrections.'},
   {icon:'directory',label:'Directory',heading:'Student and faculty directory',summary:'Find students and see what each faculty member teaches.'},
   {icon:'roster',label:'Roster import',heading:'Roster imports',summary:'Preview Excel rows and fix errors before creating student accounts.'},
   {icon:'student',label:'Student activation',heading:'Student activation',summary:'Issue a one-time sign-in code to an enrolled student.'},
@@ -270,6 +272,7 @@ export function AdminRoster({ account }: { account: AdminAccount }) {
       scopes={account.workspace.map(s => ({...s, section_id:s.id, section:s.name}))}/>}
     {page === 'student' && <StudentActivation account={account}/>}
     {page === 'device' && <><DeviceApprovals account={account}/><DeviceReplacement account={account}/></>}
+    {page === 'audit' && <AuditHistory account={account}/>}
     {page === 'review' && <AdminAudit account={account}/>}
     </main>
   </div>;

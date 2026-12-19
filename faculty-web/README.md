@@ -65,5 +65,12 @@ corrected value and the reason. A stale edit asks you to reload instead of
 overwriting a newer correction. **Add assignment** on a faculty row validates
 the subject and section and requires a reason. Both actions are audited.
 Neither action changes sign-in credentials, device approvals, enrollment
-membership, or past attendance decisions. Removing assignments and transferring
-students aren't part of this release.
+membership, or past attendance decisions. Removing teaching assignments is not supported.
+
+
+**Transfer** moves the selected enrollment to another section in the same academic year
+and semester, including across branches. **De-enroll** ends the selected enrollment
+without deleting the student. Both require an explicit confirmation and a reason.
+Opened sessions and earlier attendance are unchanged. **Audit history** shows
+allowlisted roster, name, teaching assignment, and attendance events with the
+actor, time, and any recorded reason. Credentials and raw security logs are excluded.

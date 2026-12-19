@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AdminAccount } from './api';
 import { DirectoryEdit, type EditTarget } from './DirectoryEdit';
+import { EnrollmentEdit, type RosterTarget } from './EnrollmentEdit';
 
 const size = 25;
 type Student = {student_id:number; full_name:string; enrollment_number:string; section_id:number | null;
@@ -60,6 +61,7 @@ function StudentDirectory({account}: {account:AdminAccount}) {
   const {result,reload} = useDirectory<Student>(account.read,'admin/directory/students?' + params);
   const data = result?.data;
   const [editor,setEditor] = useState<EditTarget>();
+  const [rosterEdit,setRosterEdit] = useState<RosterTarget>();
   const [notice,setNotice] = useState('');
   const trigger = useRef<HTMLButtonElement | null>(null);
   function openEdit(target: EditTarget, button: HTMLButtonElement) {
@@ -93,14 +95,25 @@ function StudentDirectory({account}: {account:AdminAccount}) {
     {notice && <p role="status">{notice}</p>}
     {editor && <DirectoryEdit key={editor.action + ':' + editor.id} target={editor} account={account}
       cancel={() => endEdit()} changed={endEdit}/>}
+    {rosterEdit && <EnrollmentEdit key={rosterEdit.kind + ':' + rosterEdit.sectionId + ':' + rosterEdit.id}
+      account={account} target={rosterEdit} cancel={() => {
+        setRosterEdit(undefined); requestAnimationFrame(() => trigger.current?.focus());
+      }} finish={message => {setRosterEdit(undefined);setNotice(message);reload();}}/>}
     <DirectoryStatus result={result} reload={reload}/>
     {!!data?.rows.length && <div className="roster-table"><table aria-label="Student directory">
       <thead><tr>{['Name','Enrollment number','Academic year','Semester','Branch','Section','Actions'].map(h => <th key={h} scope="col">{h}</th>)}</tr></thead>
       <tbody>{data.rows.map(r => <tr key={r.student_id + ':' + r.section_id}>
         <th scope="row">{r.full_name}</th><td>{r.enrollment_number}</td><td>{r.academic_year ?? '—'}</td>
         <td>{r.semester ?? '—'}</td><td>{r.branch ?? '—'}</td><td>{r.section ?? 'Not assigned'}</td><td>
-          <button type="button" className="secondary" disabled={!!editor} aria-label={`Correct name for ${r.full_name}`}
+          <button type="button" className="secondary" disabled={!!editor || !!rosterEdit} aria-label={`Correct name for ${r.full_name}`}
             onClick={e => openEdit({id:r.student_id,name:r.full_name,kind:'students',action:'name'}, e.currentTarget)}>Correct name</button>
+          {r.section_id !== null && (['transfer','end'] as const).map(kind =>
+            <button key={kind} type="button" className="secondary" disabled={!!editor || !!rosterEdit}
+              aria-label={`${kind === 'transfer' ? 'Transfer' : 'De-enroll'} ${r.full_name}`}
+              onClick={e => {trigger.current=e.currentTarget;setNotice('');
+                setRosterEdit({id:r.student_id,name:r.full_name,sectionId:r.section_id!,kind});}}>
+              {kind === 'transfer' ? 'Transfer' : 'De-enroll'}
+            </button>)}
         </td>
       </tr>)}</tbody>
     </table></div>}
