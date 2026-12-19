@@ -108,12 +108,13 @@ async function run() {
     await admin.route(/^https?:/, route => origins.includes(new URL(route.request().url()).origin)
       ? route.continue() : route.abort());
     await signIn(admin, 'http://127.0.0.1:5173/admin', process.env.BOOTSTRAP_ADMIN_EMAIL);
-    await admin.getByRole('button', {name:'Correction history',exact:true}).click();
-    await admin.getByRole("button", {name:"Load latest corrections",exact:true}).click();
+    await expect(admin.getByRole('button', {name:'Correction history',exact:true})).toHaveCount(0);
+    await admin.getByRole('button', {name:'Audit history',exact:true}).click();
+    await admin.getByRole('combobox', {name:'Event type'}).selectOption({label:'Attendance corrections'});
     await expect(admin.getByText('Reason: Instructor observed the synthetic lab exercise.', {exact:true})).toBeVisible();
     await admin.close();
     await faculty.bringToFront();
-    console.log('PASS: admin correction history showed the audited reason.');
+    console.log('PASS: admin Audit History showed the correction reason.');
     await faculty.getByRole('button', {name: /Class sessions/}).click();
     await faculty.getByRole('button', {name: 'Attendance history and reports'}).click();
     await expect(faculty.getByText('2 students above 75%')).toBeVisible();
