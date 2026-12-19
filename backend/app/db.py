@@ -91,6 +91,15 @@ class Enrollment(Base):
     student_id:Mapped[int]=mapped_column(ForeignKey("students.id"))
     section_id:Mapped[int]=mapped_column(ForeignKey("sections.id"))
     is_active:Mapped[bool]=mapped_column(Boolean,default=True)
+class AdminLoginSession(Base):
+    __tablename__ = "admin_login_sessions"
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    idle_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    absolute_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class RefreshSession(Base):
     __tablename__="refresh_sessions"
     id:Mapped[int]=mapped_column(primary_key=True)
@@ -99,6 +108,12 @@ class RefreshSession(Base):
     expires_at:Mapped[datetime]=mapped_column(DateTime(timezone=True))
     revoked_at:Mapped[datetime|None]=mapped_column(DateTime(timezone=True))
     replaced_by_hash:Mapped[str|None]=mapped_column(String(64))
+class AdminRefreshLink(Base):
+    __tablename__ = "admin_refresh_links"
+    refresh_session_id: Mapped[int] = mapped_column(ForeignKey("refresh_sessions.id", ondelete="CASCADE"), primary_key=True)
+    admin_login_id: Mapped[str] = mapped_column(ForeignKey("admin_login_sessions.id", ondelete="CASCADE"), index=True)
+
+
 class RosterImport(Base):
     __tablename__="roster_imports"
     id:Mapped[int]=mapped_column(primary_key=True)

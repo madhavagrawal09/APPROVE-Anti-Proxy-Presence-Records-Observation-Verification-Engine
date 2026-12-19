@@ -67,10 +67,11 @@ def hash_password(value: str) -> str: return passwords.hash(value)
 def verify_password(value: str, encoded: str) -> bool: return passwords.verify(value, encoded)
 def new_refresh_token() -> str: return secrets.token_urlsafe(48)
 def hash_token(value: str) -> str: return hashlib.sha256(value.encode()).hexdigest()
-def access_token(user_id: int, roles: list[str], must_change: bool, version: int = 0) -> str:
+def access_token(user_id: int, roles: list[str], must_change: bool, version: int = 0, *, admin_login_id: str | None = None) -> str:
     cfg=settings(); now=datetime.now(timezone.utc)
     return jwt.encode({"sub":str(user_id),"roles":roles,"version":version,"must_change_password":must_change,
-      "iat":now,"exp":now+timedelta(minutes=cfg.access_token_minutes),"type":"access"},
+      "iat":now,"exp":now+timedelta(minutes=cfg.access_token_minutes),"type":"access",
+      **({"admin_login_id": admin_login_id} if admin_login_id else {})},
       cfg.jwt_secret_key,algorithm=cfg.jwt_algorithm)
 def decode_access(value: str):
     cfg=settings(); data=jwt.decode(value,cfg.jwt_secret_key,algorithms=[cfg.jwt_algorithm])
