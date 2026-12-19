@@ -3,7 +3,6 @@ import { ApiError, type AdminAccount, type RosterSection } from './api';
 import { FacultyOnboarding } from './FacultyOnboarding';
 import { SemesterExport } from './SemesterExport';
 import { AdminDirectory } from './AdminDirectory';
-import { AdminAudit } from './AdminAudit';
 import { AuditHistory } from './AuditHistory';
 import { DeviceReplacement } from './DeviceReplacement';
 import { WorkspaceNav } from './WorkspaceNav';
@@ -122,7 +121,6 @@ const adminPages = [
   {icon:'device',label:'Device approvals',heading:'Device approvals',summary:'Review student requests and compare the fingerprint on each phone.'},
   {icon:'faculty',label:'Faculty accounts',heading:'Faculty accounts',summary:'Create an account, assign teaching, and issue a first sign-in code.'},
   {icon:'reports',label:'Semester reports',heading:'Semester reports',summary:'Download CSV or Excel for the whole semester or a single section.'},
-  {icon:'review',label:'Correction history',heading:'Correction history',summary:'Review recorded attendance corrections and their reasons.'},
 ] as const;
 
 export function AdminRoster({ account }: { account: AdminAccount }) {
@@ -273,7 +271,6 @@ export function AdminRoster({ account }: { account: AdminAccount }) {
     {page === 'student' && <StudentActivation account={account}/>}
     {page === 'device' && <><DeviceApprovals account={account}/><DeviceReplacement account={account}/></>}
     {page === 'audit' && <AuditHistory account={account}/>}
-    {page === 'review' && <AdminAudit account={account}/>}
     </main>
   </div>;
 }

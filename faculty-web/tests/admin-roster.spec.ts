@@ -108,7 +108,7 @@ test('changing sections discards a preview and a lost confirmation is reconciled
   expect(confirmations).toBe(1);
 });
 
-test('admin confirms scoped revocation with a reason and views correction history', async ({page}) => {
+test('admin confirms scoped revocation with a reason and views corrections in Audit history', async ({page}) => {
   let revocations=0;
   await page.route('**/api/v1/**', async route => {
     const request=route.request(),url=new URL(request.url()),path=url.pathname;
@@ -125,10 +125,15 @@ test('admin confirms scoped revocation with a reason and views correction histor
       revocations++;
       return route.fulfill({json:{id:2, revoked:true}});
     }
-    if (path.endsWith('/attendance-correction-audit')) return route.fulfill({json:{before_id:null,items:[{
-      id:5,actor_user_id:3,created_at:'2030-01-01T00:00:00Z',session_id:9,student_id:7,
-      previous:'ABSENT',status:'PRESENT',reason:'Verified from roster',
-    }]}});
+    if (path.endsWith('/admin/audit-history')) {
+      if (!url.searchParams.has('action')) return route.fulfill({json:{before_id:null,items:[]}});
+      expect(url.searchParams.get('action')).toBe('attendance.review');
+      return route.fulfill({json:{before_id:null,items:[{
+        id:5,label:'Attendance correction',actor:'Demo faculty',actor_user_id:3,
+        entity_type:'attendance_event',entity_id:'12',created_at:'2030-01-01T00:00:00Z',
+        changes:{session_id:9,student_id:7,previous:'ABSENT',status:'PRESENT'},reason:'Verified from roster',
+      }]}});
+    }
     throw new Error('Unexpected request '+path);
   });
   await page.goto('/admin');
@@ -145,8 +150,13 @@ test('admin confirms scoped revocation with a reason and views correction histor
   await page.getByRole('button',{name:'Confirm revocation'}).click();
   await expect(page.getByText(/Old binding revoked/)).toBeVisible();
   expect(revocations).toBe(1);
-  await page.getByRole('button',{name:'Correction history',exact:true}).click();
-  await page.getByRole('button',{name:'Load latest corrections'}).click();
-  await expect(page.getByText('Absent → Present')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Correction history',exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'Audit history',exact:true}).click();
+  await page.getByRole('combobox',{name:'Event type'}).selectOption({label:'Attendance corrections'});
+  await expect(page.getByText('Previous decision: Absent')).toBeVisible();
+  await expect(page.getByText('New decision: Present')).toBeVisible();
+  await expect(page.getByText('Class: 9')).toBeVisible();
+  await expect(page.getByText('Student record: 7')).toBeVisible();
+  await expect(page.getByText('Demo faculty')).toBeVisible();
   await expect(page.getByText('Reason: Verified from roster')).toBeVisible();
 });

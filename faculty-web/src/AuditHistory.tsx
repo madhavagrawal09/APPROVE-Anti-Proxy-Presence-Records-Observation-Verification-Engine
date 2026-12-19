@@ -13,6 +13,10 @@ const labels: Record<string,string> = {
   previous_name:'Previous name', full_name:'Corrected name', from_section:'From section', to_section:'To section',
   previous:'Previous decision', status:'New decision', session_id:'Class', student_id:'Student record',
 };
+const decisionLabels: Record<string,string> = {PRESENT:'Present', ABSENT:'Absent', PENDING_REVIEW:'Pending review'};
+function changeValue(key:string, value:string|number) {
+  return (key === 'previous' || key === 'status') && typeof value === 'string' ? decisionLabels[value] ?? value : value;
+}
 type Item = {id:number;label:string;actor:string | null;actor_user_id:number | null;entity_type:string;entity_id:string | null;
   created_at:string;reason:string | null;changes:Record<string,string|number>};
 type Result = {items:Item[];before_id:number | null};
@@ -49,7 +53,7 @@ export function AuditHistory({account}: {account:AdminAccount}) {
             <td>{row.actor ?? (row.actor_user_id ? `User #${row.actor_user_id}` : 'System')}</td>
             <td>{row.entity_type.replaceAll('_',' ')} {row.entity_id ? `#${row.entity_id}` : ''}</td>
             <td><time dateTime={row.created_at}>{new Date(row.created_at).toLocaleString()}</time></td>
-            <td>{Object.entries(row.changes).map(([key,value]) => <div key={key}>{labels[key] || key}: {value}</div>)}
+            <td>{Object.entries(row.changes).map(([key,value]) => <div key={key}>{labels[key] || key}: {changeValue(key,value)}</div>)}
               <div>Reason: {row.reason || 'Not recorded'}</div></td></tr>)}</tbody>
         </table>
       </div>}
