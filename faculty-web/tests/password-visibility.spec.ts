@@ -32,6 +32,7 @@ test('faculty activation password fields reveal independently', async ({page}) =
   await expect(password).toHaveAttribute('type', 'password');
   await expect(confirm).toHaveAttribute('type', 'text');
   await page.getByRole('button', {name:'Back to sign in'}).click();
+  await expect(page.getByRole('heading', {name:'Faculty sign-in'})).toBeVisible();
   await page.getByRole('button', {name:'Activate faculty account'}).click();
   await expect(confirm).toHaveAttribute('type', 'password');
 });

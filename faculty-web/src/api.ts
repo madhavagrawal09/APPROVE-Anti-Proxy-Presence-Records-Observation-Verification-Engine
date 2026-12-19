@@ -19,7 +19,7 @@ export type Workspace = {
   sessions: ClassSession[];
   recent_closed: (ClassSession & { closed_at: string })[];
 };
-type Tokens = { access_token: string; refresh_token: string; must_change_password: boolean };
+type Tokens = { access_token: string; refresh_token: string; must_change_password: boolean; admin_session_expires_in?: number };
 
 export class ApiError extends Error {
   constructor(
@@ -57,11 +57,30 @@ async function request<T>(path: string, token?: string, body?: object): Promise<
 
 async function openWorkspace<T>(username: string, password: string, path: string, onWaiting?: () => void) {
   await waitForSignInService('/api/v1/auth/ready', onWaiting);
+  const sentAt = Date.now();
   let tokens = await request<Tokens>('auth/login', undefined, { username, password });
+  const isAdminWorkspace = path === 'admin/sections';
+  const initialAdminDeadline = tokens.admin_session_expires_in === undefined ? undefined :
+    sentAt + tokens.admin_session_expires_in * 1000;
+  const expiryListeners = new Set<() => void>();
+  let discarded = false;
+  function discard() {
+    discarded = true;
+    tokens = {access_token:'', refresh_token:'', must_change_password:false};
+  }
+  function expire() {
+    discard();
+    expiryListeners.forEach(listener => listener());
+  }
+  function onAdminExpiry(listener:() => void) {
+    expiryListeners.add(listener);
+    return () => {expiryListeners.delete(listener);};
+  }
   if (tokens.must_change_password)
     throw new Error('Complete your required password change before opening the workspace.');
   let refreshing: Promise<void> | undefined;
   async function read<T>(path: string, body?: object): Promise<T> {
+    if (discarded) throw new ApiError(401, 'Your session timed out. Sign in again.');
     const previous = tokens.access_token;
     try {
       return await request<T>(path, previous, body);
@@ -72,14 +91,22 @@ async function openWorkspace<T>(username: string, password: string, path: string
           refresh_token: tokens.refresh_token,
         })
           .then((next) => {
-            tokens = next;
+            if (!discarded) tokens = next;
+          })
+          .catch(error => {
+            if (isAdminWorkspace && error instanceof ApiError && error.status === 401) expire();
+            throw error;
           })
           .finally(() => {
             refreshing = undefined;
           });
         await refreshing;
       }
-      return request<T>(path, tokens.access_token, body);
+      if (discarded) throw new ApiError(401, 'Your session timed out. Sign in again.');
+      return request<T>(path, tokens.access_token, body).catch(error => {
+        if (isAdminWorkspace && error instanceof ApiError && error.status === 401) expire();
+        throw error;
+      });
     }
   }
   async function signOut() {
@@ -89,7 +116,7 @@ async function openWorkspace<T>(username: string, password: string, path: string
   }
   try {
     const workspace = await read<T>(path);
-    return { username, read, signOut, workspace };
+    return { username, read, signOut, workspace, initialAdminDeadline, discard, onAdminExpiry };
   } catch (error) {
     await signOut().catch(() => {});
     throw error;

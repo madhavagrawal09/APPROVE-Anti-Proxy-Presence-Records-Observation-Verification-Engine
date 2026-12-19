@@ -2058,3 +2058,65 @@ def test_admin_transfers_and_deenrolls_without_rewriting_sessions(client, teachi
     assert client.get("admin/audit-history", params={"action":"directory.enrollment.end"}).json()["items"] == [rows[0]]
     assert client.get("admin/audit-history", params={"action":"credential.private"}).status_code == 422
     assert client.post("admin/audit-history", json={}).status_code == 405
+
+
+def test_admin_idle_deadline_is_enforced_even_after_refresh(client, monkeypatch):
+    from app import admin_sessions
+
+    at = datetime.now(timezone.utc)
+    monkeypatch.setattr(admin_sessions, "now", lambda: at)
+    logged = client.post("auth/login", json={"username": ADMIN, "password": PASSWORD}).json()
+    assert logged["admin_session_expires_in"] == 900
+    bearer = lambda values: {"Authorization": "Bearer " + values["access_token"]}
+    at += timedelta(minutes=14)
+    assert client.get("admin/sections", headers=bearer(logged)).status_code == 200
+    renewed = client.post("auth/refresh", json={"refresh_token": logged["refresh_token"]}).json()
+    assert renewed["admin_session_expires_in"] == 60
+    at += timedelta(minutes=1)
+    assert client.get("admin/sections", headers=bearer(renewed)).status_code == 401
+    assert client.post("auth/admin-activity", headers=bearer(renewed)).status_code == 401
+    assert client.post("auth/refresh", json={"refresh_token":renewed["refresh_token"]}).status_code == 401
+
+
+def test_admin_activity_never_extends_the_four_hour_maximum(client, monkeypatch, database):
+    from app import admin_sessions
+    from app.db import AdminLoginSession
+
+    initial = datetime.now(timezone.utc)
+    at = initial
+    monkeypatch.setattr(admin_sessions, "now", lambda: at)
+    logged = client.post("auth/login", json={"username": ADMIN, "password": PASSWORD}).json()
+    headers = {"Authorization":"Bearer " + logged["access_token"]}
+    for _ in range(17):
+        at += timedelta(minutes=14)
+        assert client.post("auth/admin-activity", headers=headers).status_code == 200
+    assert at - initial == timedelta(hours=3, minutes=58)
+    assert client.post("auth/admin-activity", headers=headers).json()["admin_session_expires_in"] == 120
+    with database() as db:
+        clock = db.query(AdminLoginSession).one()
+        assert clock.absolute_expires_at == clock.idle_expires_at == initial + timedelta(hours=4)
+    at = initial + timedelta(hours=4)
+    assert client.get("admin/sections", headers=headers).status_code == 401
+    assert client.post("auth/refresh", json={"refresh_token":logged["refresh_token"]}).status_code == 401
+
+
+def test_admin_logout_revokes_access_and_faculty_session_is_unchanged(client):
+    logged = client.post("auth/login", json={"username": ADMIN, "password": PASSWORD}).json()
+    admin = {"Authorization":"Bearer " + logged["access_token"]}
+    faculty = post_as_admin(client, admin)
+    teacher = {"Authorization":"Bearer " + faculty["access_token"]}
+    assert "admin_session_expires_in" not in faculty
+    assert client.post("auth/admin-activity", headers=teacher).status_code == 403
+    assert client.post("auth/logout", headers=admin, json={"refresh_token":logged["refresh_token"]}).status_code == 200
+    assert client.get("admin/sections", headers=admin).status_code == 401
+    assert client.get("auth/me", headers=teacher).status_code == 200
+    refreshed = client.post("auth/refresh", json={"refresh_token":faculty["refresh_token"]})
+    assert refreshed.status_code == 200 and "admin_session_expires_in" not in refreshed.json()
+
+
+def post_as_admin(client, admin):
+    client.headers.update(admin)
+    faculty = post(client, "admin/faculty", {"username":"timeout-teacher", "employee_code":"TO-1", "full_name":"Timeout Teacher"})
+    issued = client.post(f"admin/users/{faculty['user_id']}/activation").json()["code"]
+    post(client, "auth/activate", {"code":issued, "new_password":PASSWORD})
+    return client.post("auth/login", json={"username":faculty["username"], "password":PASSWORD}).json()

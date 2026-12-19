@@ -74,3 +74,10 @@ without deleting the student. Both require an explicit confirmation and a reason
 Opened sessions and earlier attendance are unchanged. **Audit history** shows
 allowlisted roster, name, teaching assignment, and attendance events with the
 actor, time, and any recorded reason. Credentials and raw security logs are excluded.
+
+Administrator sign-in expires after 15 minutes without recorded user activity,
+or four hours from login, whichever comes first. A warning appears about one
+minute before the session ends. Background requests and access-token refreshes
+do not reset either deadline. Refreshing the page still clears the in-memory
+credentials. Deployment requires migration 0012 and runtime access to the two
+new session tables. Existing administrator sessions must sign in again.

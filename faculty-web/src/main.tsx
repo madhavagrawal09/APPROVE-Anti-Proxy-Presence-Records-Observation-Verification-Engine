@@ -11,13 +11,14 @@ import { Review } from './Review';
 import { CheckInProgress } from './CheckInProgress';
 import { ReviewNotifications } from './ReviewNotifications';
 import { Display } from './Display';
+import { AdminSessionGuard } from './AdminSessionGuard';
 import { PasswordField } from './PasswordField';
 import { WorkspaceNav } from './WorkspaceNav';
 
 const adminPortal = window.location.pathname.replace(/\/$/, '') === '/admin';
 document.title = adminPortal ? 'Admin workspace · APPROVE' : 'Faculty workspace · APPROVE';
 
-function Login({ authenticate }: { authenticate: (username: string, password: string, onWaiting: () => void) => Promise<void> }) {
+function Login({ authenticate, timedOut }: { timedOut?: boolean; authenticate: (username: string, password: string, onWaiting: () => void) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [activating, setActivating] = useState(false);
@@ -73,7 +74,7 @@ function Login({ authenticate }: { authenticate: (username: string, password: st
             <span key={step}><b>0{index + 1}</b>{step}</span>)}
         </div>
       </section>
-      {activating ? <form onSubmit={activate} className="card">
+      {activating ? <form key="activation" onSubmit={activate} className="card">
         <h2>Activate faculty account</h2>
         <label>Activation code
           <input name="activation-code" minLength={1} maxLength={128} required autoComplete="off"
@@ -87,8 +88,9 @@ function Login({ authenticate }: { authenticate: (username: string, password: st
         {error && <p role="alert">{error}</p>}
         <button disabled={busy}>{busy ? 'Activating…' : 'Set faculty password'}</button>
         <button type="button" className="secondary" disabled={busy} onClick={() => {setActivating(false); setError('');}}>Back to sign in</button>
-      </form> : <form onSubmit={submit} className="card">
+      </form> : <form key="sign-in" onSubmit={submit} className="card">
         <h2>{adminPortal ? 'Administrator sign-in' : 'Faculty sign-in'}</h2>
+        {timedOut && <p role="status">Your session timed out. Sign in again.</p>}
         <label>
           Username
           <input autoComplete="username" name="username" required readOnly={busy} autoCapitalize="none" />
@@ -379,6 +381,11 @@ function Classroom({ account, projected, setProjected }: {
 function App() {
   const [account, setAccount] = useState<({kind: 'faculty'; session: Account} | {kind: 'admin'; session: AdminAccount}) | null>(null);
   const [projected, setProjected] = useState(false);
+  const [timedOut,setTimedOut] = useState(false);
+  const adminExpired = useCallback(() => {
+    setAccount(null);
+    setTimedOut(true);
+  }, []);
   return (
     <>
       {!projected && <>
@@ -404,10 +411,16 @@ function App() {
         )}
       </header>
       </>}
-      {account?.kind === 'admin' ? <AdminRoster account={account.session}/> :
+      {account?.kind === 'admin' ? <AdminSessionGuard session={account.session} onTimeout={adminExpired}>
+        <AdminRoster account={account.session}/>
+      </AdminSessionGuard> :
         account?.kind === 'faculty' ? <Classroom account={account.session} projected={projected} setProjected={setProjected}/> :
-          <Login authenticate={async (username, password, onWaiting) => {
-            if (adminPortal) setAccount({kind: 'admin', session: await adminSignIn(username, password, onWaiting)});
+          <Login timedOut={timedOut} authenticate={async (username, password, onWaiting) => {
+            if (adminPortal) {
+              const session = await adminSignIn(username, password, onWaiting);
+              setTimedOut(false);
+              setAccount({kind: 'admin', session});
+            }
             else setAccount({kind: 'faculty', session: await signIn(username, password, onWaiting)});
           }}/>}
     </>

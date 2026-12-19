@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from app.core import settings,hash_password,verify_password,new_refresh_token,hash_token,access_token,decode_access
 from app.db import *
-from app import admin_audit, admin_directory, reports
+from app import admin_audit, admin_directory, admin_sessions, reports
 from app.activation_export import activation_file
 from app.device import public_key, valid_signature
 from app.ble import advertisement
@@ -55,7 +55,7 @@ def locked_user(db, user_id):
     return db.scalar(select(User).where(User.id == user_id).with_for_update())
 
 
-def authenticated_user(auth:HTTPAuthorizationCredentials|None=Depends(bearer),db:Session=Depends(get_db)):
+def authenticated_user(request: Request, auth:HTTPAuthorizationCredentials|None=Depends(bearer),db:Session=Depends(get_db)):
     if not auth: raise HTTPException(401,"Authentication required")
     try:
         claims = decode_access(auth.credentials)
@@ -67,6 +67,9 @@ def authenticated_user(auth:HTTPAuthorizationCredentials|None=Depends(bearer),db
             or claims.get("version", 0) != (state.version if state else 0)
             or claims.get("must_change_password") != user.must_change_password):
         raise HTTPException(401, "Account or session unavailable")
+    if not user.must_change_password and ("admin" in claims.get("roles", []) or claims.get("admin_login_id")):
+        session = admin_sessions.live(db, claims.get("admin_login_id"), uid)
+        request.state.admin_login_id = session.id
     return user
 
 
@@ -75,19 +78,30 @@ def current_user(user: User = Depends(authenticated_user)):
         raise HTTPException(403, "Password change required")
     return user
 
-def admin(user:User=Depends(current_user),db:Session=Depends(get_db)):
+def admin(request: Request,user:User=Depends(current_user),db:Session=Depends(get_db)):
     if "admin" not in roles(db,user.id): raise HTTPException(403,"Administrator role required")
+    if not getattr(request.state, "admin_login_id", None):
+        raise HTTPException(401, "Admin session timed out. Sign in again.")
     return user
 def tokens(db,user):
-    access=access_token(user.id,roles(db,user.id),user.must_change_password,credential_version(db,user.id))
+    assigned = roles(db,user.id)
+    clock = admin_sessions.start(db, user.id) if "admin" in assigned and not user.must_change_password else None
+    access=access_token(user.id,assigned,user.must_change_password,credential_version(db,user.id),
+                        admin_login_id=clock.id if clock else None)
     if user.must_change_password:
         return {"access_token": access, "token_type": "bearer", "must_change_password": True,
                 "expires_in": cfg.access_token_minutes * 60}
-    refresh=new_refresh_token(); db.add(RefreshSession(user_id=user.id,token_hash=hash_token(refresh),
-        expires_at=datetime.now(timezone.utc)+timedelta(days=cfg.refresh_token_days)))
+    refresh=new_refresh_token()
+    refresh_row = RefreshSession(user_id=user.id,token_hash=hash_token(refresh),
+        expires_at=datetime.now(timezone.utc)+timedelta(days=cfg.refresh_token_days))
+    db.add(refresh_row)
+    if clock is not None:
+        db.flush()
+        db.add(AdminRefreshLink(refresh_session_id=refresh_row.id, admin_login_id=clock.id))
     db.commit()
     return {"access_token":access,"refresh_token":refresh,"token_type":"bearer",
-        "expires_in":cfg.access_token_minutes*60,"must_change_password":user.must_change_password}
+        "expires_in":cfg.access_token_minutes*60,"must_change_password":user.must_change_password,
+        **(admin_sessions.metadata(clock) if clock else {})}
 class Login(BaseModel):
     username:str=Field(min_length=1,max_length=80); password:str=Field(min_length=1,max_length=256)
 class Refresh(BaseModel): refresh_token:str
@@ -130,14 +144,38 @@ def refresh(data:Refresh,db:Session=Depends(get_db)):
             db.query(RefreshSession).filter_by(user_id=session.user_id).update({"revoked_at":now}); db.commit()
         raise HTTPException(401,"Refresh token invalid or expired")
     if not user or not user.is_active or user.must_change_password: raise HTTPException(401,"Account unavailable")
+    assigned = roles(db, user.id)
+    link = db.get(AdminRefreshLink, session.id)
+    clock = admin_sessions.live(db, link.admin_login_id if link else None, user.id) if "admin" in assigned or link else None
     new=new_refresh_token(); new_hash=hash_token(new); session.revoked_at=now; session.replaced_by_hash=new_hash
-    db.add(RefreshSession(user_id=user.id,token_hash=new_hash,expires_at=now+timedelta(days=cfg.refresh_token_days)))
-    access=access_token(user.id,roles(db,user.id),user.must_change_password,credential_version(db,user.id)); db.commit()
-    return {"access_token":access,"refresh_token":new,"token_type":"bearer","expires_in":cfg.access_token_minutes*60,"must_change_password":user.must_change_password}
+    replacement = RefreshSession(user_id=user.id,token_hash=new_hash,expires_at=now+timedelta(days=cfg.refresh_token_days))
+    db.add(replacement)
+    if clock is not None:
+        db.flush()
+        db.add(AdminRefreshLink(refresh_session_id=replacement.id, admin_login_id=clock.id))
+    access=access_token(user.id,assigned,user.must_change_password,credential_version(db,user.id),
+                        admin_login_id=clock.id if clock else None); db.commit()
+    return {"access_token":access,"refresh_token":new,"token_type":"bearer","expires_in":cfg.access_token_minutes*60,
+            "must_change_password":user.must_change_password, **(admin_sessions.metadata(clock) if clock else {})}
+
+
+@app.post(cfg.api_v1_prefix + "/auth/admin-activity")
+def record_admin_activity(request: Request, response: Response, actor: User = Depends(admin), db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    return admin_sessions.touch(db, request.state.admin_login_id, actor.id)
+
+
 @app.post(cfg.api_v1_prefix+"/auth/logout")
-def logout(data:Refresh,db:Session=Depends(get_db),user:User=Depends(current_user)):
+def logout(request: Request, data:Refresh,db:Session=Depends(get_db),user:User=Depends(current_user)):
     item=db.query(RefreshSession).filter_by(user_id=user.id,token_hash=hash_token(data.refresh_token)).first()
-    if item and not item.revoked_at: item.revoked_at=datetime.now(timezone.utc); db.commit()
+    stamp = now()
+    if item and not item.revoked_at:
+        item.revoked_at = stamp
+    sid = getattr(request.state, "admin_login_id", None)
+    if sid:
+        db.execute(update(AdminLoginSession).where(AdminLoginSession.id == sid,
+                    AdminLoginSession.user_id == user.id).values(revoked_at=stamp))
+    db.commit()
     return {"message":"Logged out"}
 @app.get(cfg.api_v1_prefix+"/auth/me")
 def me(user:User=Depends(current_user),db:Session=Depends(get_db)):
@@ -163,6 +201,7 @@ def invalidate_credentials(db, user_id):
         db.add(state)
     state.version += 1
     db.query(RefreshSession).filter_by(user_id=user_id, revoked_at=None).update({"revoked_at": now()})
+    db.query(AdminLoginSession).filter_by(user_id=user_id, revoked_at=None).update({"revoked_at": now()})
     return state
 
 
