@@ -1,12 +1,12 @@
 # APPROVE Student
 
-This Expo SDK 55 app shares a React Native and TypeScript implementation between Android and iOS. It signs an activated student into the APPROVE API, scans a classroom QR in the foreground, and shows the server's pending-review receipt. Access and refresh tokens are held in memory. Restarting the app or expiration of the access token requires sign-in again.
+This Expo SDK 55 client shares React Native and TypeScript screens across Android, iOS, and web. Students activate an issued account, scan a classroom QR, see their confirmed or pending check-in, and view their own attendance. A custom native build adds room BLE detection and approved-device signing. Web and Expo Go can scan QR but cannot complete both native checks. Access and refresh tokens stay in memory; restarting the app or reloading the web page clears that session.
 
 ## Local setup
 
 Use Node 24, npm, and an SDK 55-compatible Expo development client or Expo Go installation on an emulator/simulator. From this directory run `npm ci`, then `npm run android` or `npm run ios`. iOS simulator execution requires macOS and Xcode. `npm run web` runs the same screens in a browser with camera support.
 
-Start the backend on port 8765 using the backend README. The app defaults to `http://10.0.2.2:8765/api/v1` on the Android emulator and `http://127.0.0.1:8765/api/v1` on iOS Simulator and web. Set `EXPO_PUBLIC_API_URL` to change the API base before starting Metro or exporting a bundle. Cleartext HTTP is limited to local simulator addresses. For browser testing allow the exact local web origin in the backend's `CORS_ORIGINS`. The app has no embedded accounts, credentials, or hosted API.
+Start the [backend](../backend/README.md) with `--port 8765` (the default Uvicorn command otherwise uses port 8000). The app defaults to `http://10.0.2.2:8765/api/v1` on the Android emulator and `http://127.0.0.1:8765/api/v1` on iOS Simulator and web. Set `EXPO_PUBLIC_API_URL` to change the API base before starting Metro or exporting a bundle. Cleartext HTTP is limited to local simulator addresses. For browser testing allow the exact local web origin in the backend's `CORS_ORIGINS`. The app bundles no accounts or credentials. Use the configured HTTPS API origin for staging or a physical device; do not point a physical Android phone at the emulator-only loopback address.
 
 ## Try a check-in
 
@@ -15,11 +15,15 @@ For a newly imported account, choose **Activate account** on the sign-in screen.
 1. Use the backend's roster preview, confirmation and activation flow to provision a synthetic student. Enroll the student before faculty start the session so the student is in the frozen roster.
 2. Sign in to the app as that student. The assigned faculty member obtains the current display from `GET /api/v1/faculty/sessions/{session_id}/qr`. Refresh the displayed QR at the server's `expires_at`.
 3. Choose **Open scanner** and grant camera access. Render the response's **scan_payload** as a QR for a one-scan check-in. The app reads both the numeric session ID and the opaque proof from this field. It posts only the proof in the body to the configured API. Scanned text cannot choose the service address.
-4. The previously published faculty-review API returns only **qr_payload** and its expiry. If the display uses that raw QR, the app asks the student to enter the session number supplied separately by faculty.
-5. An accepted QR shows the session number and attempt time. The receipt shows **Present** when the server confirms all three checks for this student and session, or **Pending review** when only the QR has been accepted. For an invalid or expired proof the backend returns 422 and retains the attempt; the app prompts a fresh scan. Scanning again uses the existing student/session attempt. A closed session displays the server's closure outcome. A connection failure leaves check-in unconfirmed.
+4. For compatibility with a legacy raw QR, the app may ask for the session number separately. The current faculty portal uses the combined `scan_payload` and does not require that manual step.
+5. An accepted QR shows the session number and attempt time. The receipt shows **Present** when the server confirms all three checks for this student and session, or **Pending review** when only the QR has been accepted. An invalid or expired QR can leave an eligible attempt pending. The scanner can retry once with a fresh code for the same class; it never resends the rejected code. A closed session shows the server’s outcome. If a connection drops, use **Check saved status** to read any existing receipt without replaying the original proof.
 
 Run `npm test` for API contract tests, `npm run typecheck` for TypeScript checks, and `npx expo export --platform all` to bundle the app. The web scanner packages its decoder locally. The browser exercises QR check-in. Native evidence uses a custom build as described below.
 
+
+## Attendance and privacy
+
+**My attendance report** shows your own attendance totals and subject breakdown. Pending attempts are separate from confirmed decisions. The demo privacy notice describes what the client collects, who can see it, and how demo records are retained. It does not establish the institution’s policy for real student records.
 
 ## Native student evidence
 
@@ -34,9 +38,15 @@ Build the native app with Node 24 and the Expo SDK 55 prerequisites: run `npm ci
 
 The API defines the 16 opaque bytes but does not specify the BLE advertising envelope. Configure the scanner and Android anchor with the same manufacturer company identifier. Set `EXPO_PUBLIC_BLE_COMPANY_ID` to exactly four hexadecimal digits before building/bundling the app; leaving it unset disables room collection. Use an identifier authorized for the actual advertiser. For synthetic local fixtures, use `FFFF`.
 
-Use a manufacturer-specific AD structure (type `FF`) containing the two-byte company ID in little-endian order, the four ASCII bytes `APV1`, and exactly 16 bytes decoded from the API's `ble_payload`. Android's scanner API supplies the company ID separately; CoreBluetooth includes it at the start of the manufacturer data. The marker is a format discriminator. The server authenticates the current room/session token. Build the matching [Android room anchor](../room-anchor/README.md) with the same company identifier. Nearby-room interoperability and phone permission behavior still require a hardware rehearsal.
+Use a manufacturer-specific AD structure (type `FF`) containing the two-byte company ID in little-endian order, the four ASCII bytes `APV1`, and exactly 16 bytes decoded from the API's `ble_payload`. Android's scanner API supplies the company ID separately; CoreBluetooth includes it at the start of the manufacturer data. The marker is a format discriminator. The server authenticates the current room/session token. Build the matching [Android room anchor](../room-anchor/README.md) with the same company identifier. Android release builds and iOS simulator compilation do not establish BLE delivery or device behavior on real hardware. The physical two-phone rehearsal is still pending.
 
-The first expired/invalid classroom QR keeps the camera open for up to 20 seconds.
+On the first expired or invalid classroom scan, the app can keep the camera open for up to 20 seconds.
 The app retries once when it reads a different QR for the same session. It does
 not resend the rejected code. If the fresh scan cannot be accepted, the attempt
 remains available for faculty review; students can rescan manually.
+
+## Staging updates and hardware rehearsal
+
+Use the signed staging Student APK from the project owner. If it matches the installed package and signing certificate, update in place rather than uninstalling so the device key is retained. A web rollout does not update an installed APK.
+
+Use synthetic accounts, a faculty browser, an Android phone running Room Anchor and a second supported phone running a matching custom student build. Verify normal Present with all three checks, cutoff retry on the next QR, QR-only Pending review without room/device evidence, and connection-loss recovery without duplicate attendance. Record phone models, OS builds, and actual outcomes separately from the automated results.

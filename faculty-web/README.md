@@ -1,83 +1,50 @@
-# APPROVE faculty workspace
+# APPROVE faculty and admin portal
 
-Run the API with migrations applied and an activated synthetic faculty account. An administrator must first set up a teaching assignment and a room. From this directory, with Node.js 22.12+ or 24:
+A React, TypeScript, and Vite web app with two role-specific entry points: faculty at `/` and administrators at `/admin`. Both are served from the same static build on staging.
+
+## Run locally
+
+Use Node 24, and start the [backend](../backend/README.md) with migrations applied and synthetic accounts. An operator prepares the academic year, semester, branch, section, subjects, and rooms before onboarding accounts or teaching assignments.
 
 ```sh
 npm ci
 npm run dev
 ```
 
-Open the local URL printed by Vite. The development server forwards same-origin `/api` requests to `http://127.0.0.1:8000`. Set `APPROVE_DEV_API` to use a different local API. Run `npm run build` to type-check and produce static assets in `dist/`. Serving those assets requires the same origin to route `/api/v1` to the backend and HTTPS outside loopback.
+Vite forwards `/api` to `http://127.0.0.1:8000` by default. Set `APPROVE_DEV_API` for a different local backend. Use `npm run build` to type-check and produce `dist/`. An HTTPS static host must serve the entry point at both `/` and `/admin` and route same-origin `/api/v1` requests to the backend. The portal uses relative API URLs. See the [browser rehearsal](../docs/BROWSER-DEMO.md) for the synthetic setup.
 
-Sign in, select a teaching assignment and room, enter the topic and choose **Start class**. Students scan the displayed code with the APPROVE student app. The portal encodes the API's complete `scan_payload` and refreshes it at the server's 15-second rotation boundary. **Close class** pauses the display and asks for confirmation before ending check-ins.
+## Faculty workflow
 
-Tokens stay in tab memory. Reloading the page or signing out leaves an open class running. Sign back in and use **Resume** to reopen its display. The faculty-only `GET /api/v1/faculty/workspace` lists the caller's assignments, open sessions and 20 most recently closed classes, plus the shared room directory. It returns no student records.
+1. Sign in, select an assigned subject and section and a room, enter the class topic, and choose **Start class**. The QR refreshes at the server's 15-second boundary.
+2. Project the QR without showing private attendance counts, review notices, or controls. Reloading the portal or signing out does not close the session. Sign back in and use **Resume**.
+3. Close the class, stop projecting, and open **Review attendance**. Check-in evidence is distinct from the attendance decision. To correct an outcome, choose **Change attendance**, select a status, and enter a reason. If another edit wins first, the portal reloads the current decision rather than silently overwriting it.
+4. Open **Attendance history and reports** for closed-session CSVs or semester reports. Faculty exports are scoped to their own assignments.
 
-After closing a class, stop projecting and choose **Review attendance**. After signing back in, choose the class from **Recent closed classes**. Only opening review fetches the private roster. Each row shows its attendance decision separately from check-in evidence. Choose **Change attendance** to save a new status and a reason. A conflicting edit reloads the current decision for inspection before another change.
+## Administrator workflow
 
-For the browser regression tests, run `npx playwright install chromium` once and then `npm test`. Set `CHROMIUM_PATH` to use an installed Chromium executable instead. The tests use synthetic API responses to exercise QR rotation, recovery and review conflicts without a running database.
+| Screen | What it does |
+| --- | --- |
+| **Roster import** | Select a section and preview an Excel workbook before confirming. Installations can **Confirm import** without codes, or **Import and download activation codes** in CSV or Excel for newly created pending accounts. |
+| **Directory → Students** | Search by name or enrollment number; filter by year, semester, branch and section; correct names; transfer enrollments within the same academic year and semester; and de-enroll without deleting accounts or rewriting prior attendance. |
+| **Directory → Faculty** / **Faculty accounts** | View teaching assignments, correct names, provision a faculty account, assign a subject and section, and issue a one-time first-login code. Faculty accounts do not enroll student devices. |
+| **Device approvals** | Verify the student and compare the public-key fingerprint shown on their phone before approving. A replacement requires an explicit, reasoned revocation of the old binding and a separate approval for the new one. |
+| **Semester reports** | Download CSV or Excel for the entire selected semester or one section. Attendance percentages reflect closed-session decisions and audited corrections; pending entries are counted separately. |
+| **Audit history** | Read the actor, time, changes and recorded reason for supported actions. Select **Attendance corrections** to see faculty corrections. There is no separate Correction History tab. |
 
-### Administrator roster imports
+### Roster import and individual code reissue
 
-Open `/admin` on the same web origin or use **Administrator sign-in** from the faculty sign-in page. Configure a static host to serve the portal entry point at `/admin`. Sign in with an administrator account that has completed its required password change. Choose the destination section and an Excel workbook, then select **Preview workbook** to inspect names, enrollment numbers, emails and row errors. Empty and invalid previews cannot be confirmed. Changing the section or workbook clears the preview.
+Use `enrollment_number` and `full_name` headers; `email` is optional. The upload limit is 5 MB. Invalid or empty previews cannot be confirmed. Changing the workbook or destination clears the preview.
 
-**Confirm import** creates the student accounts pending activation and enrolls them in the selected section. If confirmation is interrupted, **Check import status** retrieves the batch status. Expired or conflicting previews require a fresh preview. The disposable PostgreSQL browser rehearsal in `scripts/browser-demo/run.sh` exercises the portal with synthetic workbooks.
+Activation downloads contain the enrollment number, name and expiring one-time code, not a password or a device approval. Treat the file as temporary credentials and share codes individually through an approved private channel. If the download is interrupted, **Check import status** before retrying. If the import already succeeded, the original plaintext file cannot be fetched again.
 
-To issue codes for all newly imported students in the same step, select Excel or CSV and choose
-**Import and download activation codes**. The file includes enrollment number, name, and one
-expiring code per student. It is returned only on successful confirmation. Treat it as temporary
-credentials: share codes individually through an approved private channel and delete the file
-when no longer needed. If the download is lost, check the import status before retrying. If the
-import succeeded, the original file cannot be retrieved; use **Activate a student** to replace
-individual codes as needed. No account is activated and no device is approved by the download.
+For a lost, expired, or undelivered individual code, open **Directory → Students → Reissue a student code**. Verify the student and enter their enrollment number. A new code replaces the prior one; it does not reset a password for an already-activated account. Students open **Activate account**, set a password, and sign in with their enrollment number. There is no standalone Student Activation tab.
 
-In **Activate a student**, enter the student's enrollment number and generate a one-time code. This also works for earlier imports. Confirm the student's identity and hand the code over privately. The student opens **Activate account** in the student app or website, chooses a password, then signs in with the enrollment number. Generating a replacement invalidates the previous code.
+### Sessions and existing records
 
-In **Device binding requests**, refresh the queue after the student signs into the native app. Verify the student and compare the fingerprint shown on their phone with the request. Review and approve the match, or reject an unexpected request. Approval cannot replace an active registration.
+Admin sessions time out after 15 minutes without activity or four hours since login, with a warning about one minute before sign-out. The backend enforces both deadlines; background requests do not extend them. Reloading clears in-memory credentials. Faculty and student sign-in behavior is different. Deployment of the admin timeout requires migration `0012_admin_login_sessions` and the runtime grants documented in the backend guide.
 
-### Faculty onboarding
+Transfers, enrollments ending, and name/assignment edits are scoped and audited where appropriate. Do not enter credentials, activation codes, or sensitive student details in an audit reason. Assignment removal and password recovery for active accounts are not part of this portal.
 
-In the administrator portal, open **Faculty onboarding → Set up faculty**. Create a faculty
-account with a username, full name, and employee code, or load an existing account by username.
-Select a section and one of its branch's subjects, then save the teaching assignment.
-For a newly provisioned account, generate the faculty activation code and hand it off privately
-with the username. Issuing a new code replaces any earlier one. The faculty member chooses
-**Activate faculty account** on the faculty sign-in screen, sets a password, then signs in.
-Faculty do not enroll a device. The student device approval flow is unchanged.
+## Test and pilot verification
 
-### Private admin tools
-
-**Correction history** shows faculty attendance corrections in reverse order, including the actor ID, timestamp, status change, and reason. It is read-only.
-
-**Device approvals** includes a guided replacement: look up the student by enrollment number, verify their identity, and explicitly revoke the old binding with a reason. The replacement phone must separately submit its own key and go through the normal admin approval. Compare the public-key fingerprint shown on the phone before approving, and do not put credentials or activation codes in an audit reason.
-
-### Administrator directory
-
-Open **Directory** in the administrator workspace. **Students** searches names and
-enrollment numbers and filters active enrollments by year, semester, branch, and
-section. A student with no active enrollment appears as not assigned when filters
-are clear. **Faculty** searches names and employee codes and lists recorded
-teaching assignments by subject, section, and term. Both views are
-paginated, and restricted to signed-in administrators.
-
-For a name correction, select **Correct name** in a directory row and enter the
-corrected value and the reason. A stale edit asks you to reload instead of
-overwriting a newer correction. **Add assignment** on a faculty row validates
-the subject and section and requires a reason. Both actions are audited.
-Neither action changes sign-in credentials, device approvals, enrollment
-membership, or past attendance decisions. Removing teaching assignments is not supported.
-
-
-**Transfer** moves the selected enrollment to another section in the same academic year
-and semester, including across branches. **De-enroll** ends the selected enrollment
-without deleting the student. Both require an explicit confirmation and a reason.
-Opened sessions and earlier attendance are unchanged. **Audit history** shows
-allowlisted roster, name, teaching assignment, and attendance events with the
-actor, time, and any recorded reason. Credentials and raw security logs are excluded.
-
-Administrator sign-in expires after 15 minutes without recorded user activity,
-or four hours from login, whichever comes first. A warning appears about one
-minute before the session ends. Background requests and access-token refreshes
-do not reset either deadline. Refreshing the page still clears the in-memory
-credentials. Deployment requires migration 0012 and runtime access to the two
-new session tables. Existing administrator sessions must sign in again.
+Run `npx playwright install chromium` once, then `npm test`. Set `CHROMIUM_PATH` to use an installed browser. Portal regression tests use synthetic API responses; the [end-to-end browser demo](../docs/BROWSER-DEMO.md) also exercises a disposable PostgreSQL-backed service. Before handoff, rehearse onboarding, an interrupted import, device replacement, class closure and correction, and report reconciliation with synthetic data. Do not treat simulated proof as a physical device test.

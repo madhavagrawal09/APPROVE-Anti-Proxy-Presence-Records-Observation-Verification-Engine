@@ -1,6 +1,6 @@
-# Android room anchor
+# APPROVE Room Anchor (Android)
 
-This foreground-only Android 12+ app uses a credential issued for one room. An administrator provisions it with the existing room-anchor API and delivers it privately to the operator. The operator enters the room credential, grants Nearby devices permission and taps **Find active class**. If one class is open, the app starts advertising for it; if none is open, the app shows **Waiting for class** and checks again every five seconds. If multiple classes are open, select the correct class by topic, number and start time. Keep the screen open and Bluetooth enabled during class. **Stop**, leaving the activity or turning the screen off ends the run. A new run requires credential entry. Use a trusted keyboard for entry.
+This foreground-only Android 12+ app uses a credential issued for one room. An administrator registers it for a preconfigured room using the [backend room-anchor API](../backend/README.md#ble-room-anchor) and delivers the credential privately to the operator. Staging ships the Android Room Anchor separately from the Student APK. The operator enters the room credential, grants Nearby devices permission and taps **Find active class**. If one class is open, the app starts advertising for it; if none is open, the app shows **Waiting for class** and checks again every five seconds. If multiple classes are open, select the correct class by topic, number and start time. Keep the screen open and Bluetooth enabled during class. **Stop**, leaving the activity or turning the screen off ends the run. A new run requires credential entry. Use a trusted keyboard for entry.
 
 ## Build
 
@@ -14,7 +14,7 @@ The debug APK is under `android/build/outputs/apk/debug/`. The app disables broa
 
 ## Broadcast and rotation
 
-The app first requests `GET /api/v1/anchor/sessions` with the room credential. The server returns only IDs, topics and start times of open classes in that credential’s room. Discovery doesn’t issue a BLE token. The server must be updated before installing this version of the anchor app.
+The app first requests `GET /api/v1/anchor/sessions` with the room credential. The server returns only IDs, topics and start times of open classes in that credential’s room. Discovery doesn’t issue a BLE token. Use an API release that provides this discovery endpoint; the current staging API supports it.
 
 After a class is selected the app posts to `/api/v1/anchor/sessions/{session_id}/advertisement` with the room's bearer credential. The Android advertiser receives the company ID as an integer and exactly 20 bytes as its manufacturer-specific data: ASCII `APV1` and the 16 decoded `ble_payload` bytes, in order. Android encodes the company ID little-endian on air. The frame omits the room credential, session ID, student data and device name.
 
@@ -33,4 +33,4 @@ java -ea -cp "$classes" org.approve.anchor.BroadcastCycleTest
 rm -r "$classes"
 ```
 
-The synthetic scheduler and radio check frame bytes, boundary gaps, expiry, stale callbacks, revocation and stop behavior. An Android advertising-capable phone and Android/iOS scanners are needed to verify actual radio delivery and OS permission behavior.
+The synthetic scheduler and radio check frame bytes, boundary gaps, expiry, stale callbacks, revocation and stop behavior. This does not verify actual radio delivery or OS permission behavior. The pending pilot rehearsal needs two physical phones, a matching custom [student build](../student-app/README.md#staging-updates-and-hardware-rehearsal), and a faculty browser. Verify matching configuration, normal check-in, cutoff retry, stop/closure behavior, and whether permission denial leaves attendance pending rather than Present.
