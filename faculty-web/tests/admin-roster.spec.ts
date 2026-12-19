@@ -1,6 +1,6 @@
 import {expect, test} from '@playwright/test';
 
-test('admin can issue and hide a code for a previously imported student', async ({page}) => {
+test('admin can reissue a code from the student directory without a standalone tab', async ({page}) => {
   const code = 'A'.repeat(43);
   await page.route('**/api/v1/**', async route => {
     const request = route.request();
@@ -8,6 +8,7 @@ test('admin can issue and hide a code for a previously imported student', async 
     if (path.endsWith('/auth/ready')) return route.fulfill({json: {status:'ready'}});
     if (path.endsWith('/auth/login')) return route.fulfill({json: {access_token:'fixture', refresh_token:'fixture'}});
     if (path.endsWith('/admin/sections')) return route.fulfill({json: []});
+    if (path.endsWith('/admin/directory/students')) return route.fulfill({json:{rows:[],has_more:false}});
     if (path.endsWith('/admin/student-activations')) {
       expect(request.method()).toBe('POST');
       expect(request.headers().authorization).toBe('Bearer fixture');
@@ -20,11 +21,15 @@ test('admin can issue and hide a code for a previously imported student', async 
   await page.getByLabel('Username').fill('test-admin');
   await page.getByLabel('Password', {exact:true}).fill('synthetic-password');
   await page.getByRole('button', {name:'Sign in'}).click();
-  await page.getByRole('button', {name:'Student activation',exact:true}).click();
+  await expect(page.getByRole('button', {name:'Student activation',exact:true})).toHaveCount(0);
+  await page.getByRole('button', {name:'Directory',exact:true}).click();
+  await page.getByRole('button', {name:'Reissue a student code',exact:true}).click();
   await page.getByLabel('Student enrollment number').fill('DEMO-1');
   await page.getByRole('button', {name:'Generate activation code'}).click();
   await expect(page.getByLabel('One-time activation code')).toHaveValue(code);
-  await page.getByRole('button', {name:'Hide code'}).click();
+  await page.getByRole('button', {name:'Close code reissue'}).click();
+  await expect(page.getByLabel('One-time activation code')).toHaveCount(0);
+  await page.getByRole('button', {name:'Reissue a student code',exact:true}).click();
   await expect(page.getByLabel('One-time activation code')).toHaveCount(0);
 });
 

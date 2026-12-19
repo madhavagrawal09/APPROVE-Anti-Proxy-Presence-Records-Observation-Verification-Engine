@@ -16,49 +16,6 @@ function sectionName(s: RosterSection) {
   return `${s.branch} · Section ${s.name} · Semester ${s.semester} · ${s.academic_year}`;
 }
 
-function StudentActivation({ account }: { account: AdminAccount }) {
-  const [enrollment, setEnrollment] = useState('');
-  const [issued, setIssued] = useState<{ enrollment: string; code: string; expires: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const lock = useRef(false);
-  async function generate(event: FormEvent) {
-    event.preventDefault();
-    const enrollment_number = enrollment.trim();
-    if (!enrollment_number || lock.current) return;
-    lock.current = true; setBusy(true); setIssued(null); setError('');
-    try {
-      const result = await account.read<{code: string; expires_at: string}>('admin/student-activations', {enrollment_number});
-      if (!/^[A-Za-z0-9_-]{43}$/.test(result.code) || !Number.isFinite(Date.parse(result.expires_at))) {
-        throw new Error('Invalid response');
-      }
-      setIssued({enrollment: enrollment_number, code: result.code, expires: result.expires_at});
-    } catch (e) {
-      setError(e instanceof ApiError && e.status === 404 ? 'No pending student account matches that enrollment number.' :
-        'Could not confirm activation-code issuance. Generate a new code to replace any earlier one.');
-    } finally { lock.current = false; setBusy(false); }
-  }
-  return <section className="card" aria-labelledby="student-activation">
-    <h2 id="student-activation">Activate a student</h2>
-    <p>Generate a one-time code for an imported student. Share it privately so they can choose their password. A new code replaces any previous code.</p>
-    <form onSubmit={generate}>
-      <label>Student enrollment number
-        <input value={enrollment} maxLength={80} required disabled={busy} autoComplete="off"
-          onChange={e => { setEnrollment(e.target.value); setIssued(null); setError(''); }}/>
-      </label>
-      <button disabled={busy || !enrollment.trim()}>{busy ? 'Generating…' : 'Generate activation code'}</button>
-    </form>
-    {error && <p role="alert">{error}</p>}
-    {issued && <>
-      <p role="status">Code for {issued.enrollment}. Expires {new Date(issued.expires).toLocaleString()}.</p>
-      <label>One-time activation code
-        <input value={issued.code} readOnly autoComplete="off" onFocus={event => event.currentTarget.select()}/>
-      </label>
-      <button onClick={() => setIssued(null)}>Hide code</button>
-    </>}
-  </section>;
-}
-
 type DeviceRequest = { id: number; enrollment_number: string; full_name: string; fingerprint: string; created_at: string };
 
 function DeviceApprovals({ account }: { account: AdminAccount }) {
@@ -117,7 +74,6 @@ const adminPages = [
   {icon:'audit',label:'Audit history',heading:'Audit history',summary:'Review roster changes, assignments, and corrections.'},
   {icon:'directory',label:'Directory',heading:'Student and faculty directory',summary:'Find students and see what each faculty member teaches.'},
   {icon:'roster',label:'Roster import',heading:'Roster imports',summary:'Preview Excel rows and fix errors before creating student accounts.'},
-  {icon:'student',label:'Student activation',heading:'Student activation',summary:'Issue a one-time sign-in code to an enrolled student.'},
   {icon:'device',label:'Device approvals',heading:'Device approvals',summary:'Review student requests and compare the fingerprint on each phone.'},
   {icon:'faculty',label:'Faculty accounts',heading:'Faculty accounts',summary:'Create an account, assign teaching, and issue a first sign-in code.'},
   {icon:'reports',label:'Semester reports',heading:'Semester reports',summary:'Download CSV or Excel for the whole semester or a single section.'},
@@ -218,7 +174,7 @@ export function AdminRoster({ account }: { account: AdminAccount }) {
       {receipt.codes === 'downloaded' && <p>Activation-code download started. Treat the file like temporary credentials:
         share each student’s code privately and remove the file once it is no longer needed.</p>}
       {receipt.codes === 'not-received' && <p>The import succeeded, but this page did not receive the code file.
-        Use Student activation to replace individual codes if needed. Do not re-import the roster.</p>}
+        Go to Directory → Students → Reissue a student code if needed. Do not re-import the roster.</p>}
       <button onClick={() => { reset(); setFile(null); setSectionId(''); }}>Preview another workbook</button>
     </section> : <>
       <form className="card" onSubmit={preview}>
@@ -268,7 +224,6 @@ export function AdminRoster({ account }: { account: AdminAccount }) {
     {page === 'faculty' && <FacultyOnboarding account={account}/>}
     {page === 'reports' && <SemesterExport read={account.read} role="admin"
       scopes={account.workspace.map(s => ({...s, section_id:s.id, section:s.name}))}/>}
-    {page === 'student' && <StudentActivation account={account}/>}
     {page === 'device' && <><DeviceApprovals account={account}/><DeviceReplacement account={account}/></>}
     {page === 'audit' && <AuditHistory account={account}/>}
     </main>
