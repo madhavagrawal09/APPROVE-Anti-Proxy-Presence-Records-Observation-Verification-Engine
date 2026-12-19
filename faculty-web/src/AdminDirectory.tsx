@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { AdminAccount } from './api';
 import { DirectoryEdit, type EditTarget } from './DirectoryEdit';
 import { EnrollmentEdit, type RosterTarget } from './EnrollmentEdit';
+import { StudentActivation } from './StudentActivation';
 
 const size = 25;
 type Student = {student_id:number; full_name:string; enrollment_number:string; section_id:number | null;
@@ -41,6 +42,7 @@ function DirectoryStatus<T>({result,reload}: {result?:Result<T>;reload:()=>void}
 }
 
 function StudentDirectory({account}: {account:AdminAccount}) {
+  const [showActivation,setShowActivation] = useState(false);
   const [search,setSearch] = useState('');
   const [query,setQuery] = useState('');
   const [year,setYear] = useState(''), [term,setTerm] = useState(''), [branch,setBranch] = useState('');
@@ -76,6 +78,11 @@ function StudentDirectory({account}: {account:AdminAccount}) {
   const resetSection = () => {setSection('');setOffset(0);};
   return <section className="card" aria-labelledby="student-directory">
     <h2 id="student-directory">Students</h2>
+    <button type="button" className="secondary" aria-expanded={showActivation}
+      onClick={() => setShowActivation(open => !open)}>
+      {showActivation ? 'Close code reissue' : 'Reissue a student code'}
+    </button>
+    {showActivation && <StudentActivation account={account}/>}
     <form onSubmit={e => {e.preventDefault();setQuery(search.trim());setOffset(0);}}>
       <label>Search students<input type="search" value={search} maxLength={100}
         placeholder="Name or enrollment number" onChange={e => setSearch(e.target.value)}/></label>
